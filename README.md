@@ -12,6 +12,20 @@ Use PowerShell at the repository root. Install [Rust via rustup](https://rustup.
 
 ### 1. Start the database
 
+Both clients default to the existing `crabtime-journal` database on the shared
+local SpaceTimeDB server at `http://127.0.0.1:3100`. If that database is already
+available, skip the standalone startup and module publication below. Run the
+desktop client without supplying an admin token if its credential is already
+saved for the shared endpoint, then build the browser client.
+
+For a new isolated development instance, set these build-time overrides in
+each terminal used to build or run either client:
+
+```powershell
+$env:CRABTIME_SPACETIME_URI = 'http://127.0.0.1:3000'
+$env:CRABTIME_DATABASE = 'crabtime-blog'
+```
+
 Install the pinned server via `spacetime version install 2.18.0` if needed. The following uses the official Windows install location and avoids switching the global CLI version or selecting an npm `spacetime` shim on `PATH`. Adjust the directory if your installer used a custom root.
 
 ```powershell
@@ -42,7 +56,7 @@ cargo run --locked -p crabtime-desktop --release --target x86_64-pc-windows-msvc
 
 On the first successful admin connection, the desktop saves the bearer in Windows Credential Manager for that host and database. Relaunch without setting `CRABTIME_ADMIN_TOKEN` to reuse it, or pass `--reader` to ignore both supplied and saved admin credentials. Never put the token in source, an HTML file, or a URL.
 
-The main blog uses `crabtime-blog`: both default builds and the reader on port `8080` should show it. A writing preview on port `8081` built with `CRABTIME_DATABASE=crabtime-writing-check` is a separate database. Check the name in the window or tab title before comparing posts. Nothing here clears or changes the original `crabtime-poc` database. Reserve `publish --anonymous` for disposable databases: it does not retain a usable owner login for later updates or recovery.
+The isolated example uses `crabtime-blog`. For a writing preview, give `CRABTIME_DATABASE` a fresh test name and serve its reader on a separate port such as `8081`. Check the name in the window or tab title before comparing posts. Nothing here clears or changes the original `crabtime-poc` database. Reserve `publish --anonymous` for disposable databases: it does not retain a usable owner login for later updates or recovery.
 
 Rust bindings are checked in. After a schema or reducer change, rebuild the module and regenerate them with the same CLI version:
 

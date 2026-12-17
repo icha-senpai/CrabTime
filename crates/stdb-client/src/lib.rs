@@ -14,11 +14,14 @@ use std::sync::{
 };
 use web_time::Instant;
 
-pub const HOST: &str = "http://127.0.0.1:3000";
-// An isolated build can target a fresh local database without touching the demo's posts.
+// Both clients use the shared local server by default. Proof builds can opt out.
+pub const HOST: &str = match option_env!("CRABTIME_SPACETIME_URI") {
+    Some(uri) => uri,
+    None => "http://127.0.0.1:3100",
+};
 pub const DATABASE: &str = match option_env!("CRABTIME_DATABASE") {
     Some(database) => database,
-    None => "crabtime-blog",
+    None => "crabtime-journal",
 };
 pub const VISIBLE_NOTES: usize = 25;
 

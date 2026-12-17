@@ -19,7 +19,7 @@ The configuration uses [SpaceTimeDB's module environment](https://spacetimedb.co
 
 The desktop takes the matching bearer from `CRABTIME_ADMIN_TOKEN` on first use, and stores it in Windows Credential Manager only after the server confirms admin access. Relaunches read the credential scoped to that host and database. An explicit token takes precedence; `--reader` ignores both. This cannot recover an older bearer that was never saved. There is no browser admin login UI, and no credential is baked into either binary.
 
-The database name appears in both window and tab titles. The default desktop and the reader served on port `8080` use `crabtime-blog`. A reader on port `8081` built for `crabtime-writing-check` shows the separate writing preview. Relaunching or refreshing never migrates posts between databases.
+The database name appears in both window and tab titles. The default desktop and the reader served on port `8080` use `crabtime-journal`. Give an isolated writing preview its own database name and reader port. Relaunching or refreshing never migrates posts between databases.
 
 The new database name leaves the original counter demo intact. For a real deployment, use production authentication, keep a recoverable database-owner credential, and paginate the public feed rather than caching all posts.
 
@@ -42,7 +42,7 @@ The new database name leaves the original counter demo intact. For a real deploy
 
 Rebuilt both release targets. In an isolated `crabtime-writing-check` database, Windows input created paragraphs, a bold heading and list items in one focused surface; Enter on an empty list item returned to paragraph text. A visible Chrome reader received the publication without refreshing. SQL confirmed that the heading, list items and inline bold were preserved. Workspace tests also cover splitting and joining at the caret, UTF-16 offsets, and formatting or pasting across paragraphs.
 
-For an isolated build, set `CRABTIME_DATABASE` to a fresh local database name when building **both** clients, publish and configure that database separately, and serve its WASM output on a different local port. Without that build-time override, the clients still use `crabtime-blog`.
+For an isolated build, set `CRABTIME_SPACETIME_URI` and `CRABTIME_DATABASE` when building **both** clients, publish and configure that database separately, and serve its WASM output on a different local port. Without overrides, the clients use `crabtime-journal` on `http://127.0.0.1:3100`.
 
 ### Windows admin relaunch recheck
 
@@ -52,7 +52,12 @@ On an isolated database, an explicit admin token opened the dashboard. Closing a
 
 The local recovery deployment uses `crabtime-journal`. It contains a verified copy of the two published posts from `crabtime-blog`, keeping their IDs, titles and rich-text documents. The originals and the separate `crabtime-writing-check` database were left intact. Private drafts were not copied; imported posts have a new publication timestamp.
 
-The local Windows executable and reader at `http://127.0.0.1:8080/` were built with `CRABTIME_DATABASE=crabtime-journal`. Use that value for both when rebuilding this deployment. The new database's owner is also its editor; the Windows app saved that verified credential in Credential Manager and restored it after a full relaunch without an environment token. The default database for other builds remains `crabtime-blog`.
+The local Windows executable and reader at `http://127.0.0.1:8080/` now default to this journal. The journal's owner is also its editor. The desktop saves a verified editor credential in Windows Credential Manager for the specific backend URI and database.
+
+The original `crabtime-blog` and `crabtime-poc` databases are also on the shared
+server under their existing names. The old `target/crabtime-db` data folder and
+the historical test databases were removed. To use either retained database,
+set `CRABTIME_DATABASE` without changing the shared server URI.
 
 ### Selection and clipboard recheck
 
