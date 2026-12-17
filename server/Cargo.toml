@@ -1,0 +1,12 @@
+[package]
+name = "crabtime-server"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+crabtime-domain.workspace = true
+spacetimedb.workspace = true

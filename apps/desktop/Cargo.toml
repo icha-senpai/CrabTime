@@ -1,0 +1,11 @@
+[package]
+name = "crabtime-desktop"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+crabtime-stdb-client.workspace = true
+crabtime-ui.workspace = true
+gpui.workspace = true
+gpui_platform.workspace = true

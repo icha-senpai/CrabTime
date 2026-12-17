@@ -1,0 +1,15 @@
+[package]
+name = "crabtime-web"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+crabtime-stdb-client.workspace = true
+crabtime-ui.workspace = true
+gpui_platform.workspace = true
+wasm-bindgen.workspace = true
+web-sys = { version = "=0.3.107", features = ["Document", "Location", "Window", "Storage", "console"] }

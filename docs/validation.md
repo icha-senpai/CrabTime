@@ -1,0 +1,60 @@
+# Validation
+
+These measurements are for the original counter and notes POC, before the blog editor was added. For the current feature see [CrabTime Journal](blog.md).
+
+Test date: December 16, 2026. Windows 11 Home build 26300, x64 MSVC, Intel i7-14700KF, NVIDIA GeForce RTX 5080. Browser validation used a visible Chrome for Testing 159.0.8154.107 window, an isolated profile with sync and extensions disabled, and a 936 × 724 CSS-pixel viewport at DPR 1. SpaceTimeDB standalone 2.18.0 and the static site were both on loopback.
+
+## Repeat the smoke test
+
+1. Follow [the build/run commands](../README.md#run-on-windows), including `--trace` and `?trace=1`. A fresh database should show counter `0`, zero notes, and distinct identities in the two independent clients.
+2. Click **+1 Increment** and send a unique note from Windows. Verify that both clients render the new count and note. Repeat from the browser. You can confirm the author and text in the database using `spacetime sql` without exposing any credentials.
+3. Leave both clients open. Stop only the local test server, wait about three seconds, then start it with the **same** data directory and JWT key paths. Expect `Reconnecting` → `Syncing` → `Live` with no page refresh or app restart. Confirm that the rows are restored, the identities match their values before the outage, and a fresh write is delivered to the peer.
+4. In a fresh browser profile, check that CrabTime obtains an identity and reports `Browser session saved`. Reload, then close and reopen the same profile at the same origin. Confirm the full trace identity is unchanged. Leave the authenticated tab open for more than 60 seconds, repeat the outage, then reload again. This distinguishes a persistent bearer from the one-minute transport token. A successful `POST /v1/identity/websocket-token` on a returning session can be inspected in the DevTools Network panel; do not copy its request headers or the WebSocket query string.
+5. For memory and latency, keep both clients live with a small, fixed notes set. Read the Windows process working set/private bytes and `crabtimeWasmBytes()` in the browser console. Trigger one increment at a time and capture `write_ms` on the calling client. For browser heap use Chromium's `Runtime.getHeapUsage` after garbage collection or a DevTools memory recording.
+
+```powershell
+# For an already-running local server. Use the pinned $cli from the README.
+& $cli sql crabtime-poc "SELECT * FROM counter" --server http://127.0.0.1:3000 --anonymous
+& $cli sql crabtime-poc "SELECT id, author, text FROM notes" --server http://127.0.0.1:3000 --anonymous
+& $cli call crabtime-poc add_note '"   "' --server http://127.0.0.1:3000 --anonymous --yes
+Get-Process crabtime-desktop | Select-Object Id, WorkingSet64, PrivateMemorySize64
+Get-ChildItem apps/web/dist | Select-Object Name, Length
+cargo test --locked --release --workspace
+cargo fmt --all --check
+```
+
+## Results
+
+| Check | Observed |
+| --- | --- |
+| Module and bindings | Release WASM compiled and published. SQL showed the initialized singleton `(id=0, value=0)`. Regenerating the seven Rust binding files produced byte-identical copies. Directly calling `add_note` with whitespace was rejected (`A note cannot be empty`). |
+| Windows GPUI | Release build ran in a native `CrabTime` window. The UI received the initial snapshot and subsequent rows. |
+| Browser GPUI | Release build and `wasm-bindgen` output loaded from the static server with MIME type `application/wasm`. Chrome selected WebGPU and rendered GPUI's canvas without cross-origin isolation. |
+| Both write directions | The run began with counter `431` and 10 existing notes. Each client incremented 20 times and observed the peer's writes. Each also submitted a note, yielding rows `#11` (Chrome) and `#12` (Windows), visible to both and confirmed by SQL. Windows inputs were sent to the app window; Chrome inputs used DevTools Protocol (CDP). |
+| Disconnection and replay | An approximately three-second standalone server outage produced retries on both clients. Both reached `Syncing` and `Live` again without reopening, with unchanged identities and restored rows. A subsequent Chrome increment reached the Windows view. |
+| Browser auth and persistence | A fresh profile bootstrapped a server-issued identity. After the first authenticated reload, the stored bearer still had no expiry and the SDK's WebSocket-token exchange returned HTTP `200`. The same identity survived waiting 65 seconds, automatic reconnect, a hard reload and a full Chrome restart. No external OIDC provider was tested. |
+| Rust checks | `cargo test --locked --release --workspace` passed, including the shared note validation unit test. The WASM release build and live smoke test, not the host test binary for `crabtime-web`, exercised the browser target. |
+
+The reported run did not cover WebGL2 fallback, other browser engines, ARM64 Windows, mobile/IME input, long network partitions or production TLS/OIDC.
+
+## Measurements
+
+The figures below are local observations, not a throughput or end-to-end paint benchmark. Release builds used the normal Cargo release profile and `wasm-bindgen --target web --no-typescript`, with no `wasm-opt` step. The Python server sent uncompressed files. The gzip and Brotli columns show **estimated transfer sizes** computed per file using Node's `zlib.gzipSync` at level 9 and `zlib.brotliCompressSync` with defaults, not sizes sent by that server.
+
+| Browser startup assets | Raw bytes | Gzip bytes | Brotli bytes |
+| --- | ---: | ---: | ---: |
+| `crabtime_bg.wasm` (includes fonts) | 15,638,533 | 4,686,764 | 2,957,541 |
+| `crabtime.js` | 171,629 | 24,240 | 20,624 |
+| `index.html` | 1,145 | 655 | 455 |
+| **Total** | **15,811,307** | **4,711,659** | **2,978,620** |
+
+The accompanying font license is distributed but not fetched on page startup. The Windows executable was 14,713,856 bytes (excluding debug symbols), and the SpaceTimeDB module WASM was 180,652 bytes. Neither is part of the browser payload.
+
+| Client | Memory after 20 increments | Write p50 | Write p95 | Max |
+| --- | --- | ---: | ---: | ---: |
+| Windows x64 | 63.04 MiB working set; 69.37 MiB private bytes | 1.12 ms | 1.43 ms | 1.55 ms |
+| Visible Chrome, WebGPU | 6.50 MiB Wasm linear memory; 1.62 MiB V8 heap used after GC | 6.25 ms | 9.20 ms | 9.20 ms |
+
+Each latency series consisted of 20 increment actions at roughly 150–170 ms spacing, with both clients subscribed to the same 10 notes. The median is the middle pair's mean; p95 uses nearest rank.
+
+`write_ms` measures elapsed time from the GPUI handler initiating the reducer to the SDK processing its successful response. The SDK has applied the transaction to its cache at that point. It is **not** an input-to-paint or peer-propagation measurement. Browser memory separates Wasm linear-memory capacity from V8 heap usage; neither captures the total renderer, browser, or GPU footprint, so the browser figures are not directly comparable to the Windows process working set.

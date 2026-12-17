@@ -1,0 +1,12 @@
+[package]
+name = "crabtime-ui"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+crabtime-domain.workspace = true
+crabtime-stdb-client.workspace = true
+gpui.workspace = true
+unicode-segmentation.workspace = true
+uuid.workspace = true
