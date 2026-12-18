@@ -1,12 +1,21 @@
+mod draft_feed;
+
 use crabtime_domain::{COUNTER_ID, note_text};
 use crabtime_module_bindings::{
-    BlogAccessTableAccess, CounterTableAccess, DbConnection, EditorDraftsTableAccess,
-    NotesTableAccess, PublishedPostTableAccess, add_note, blog_accessQueryTableAccess,
-    counterQueryTableAccess, editor_draftsQueryTableAccess, increment, notesQueryTableAccess,
-    published_postQueryTableAccess, write_post,
+    BlogAccessTableAccess, CounterTableAccess, DbConnection, DraftPatchSupportTableAccess,
+    EditorCursorsTableAccess, EditorDraftBlocksTableAccess, EditorDraftHeadersTableAccess,
+    EditorDraftsTableAccess, EditorNamesTableAccess, NotesTableAccess, PublishedPostTableAccess,
+    add_note, blog_accessQueryTableAccess, counterQueryTableAccess,
+    draft_patch_supportQueryTableAccess, editor_cursorsQueryTableAccess,
+    editor_namesQueryTableAccess, increment, notesQueryTableAccess, patch_draft,
+    prepare_draft_catalog, published_postQueryTableAccess, set_draft_cursor, set_editor_name,
+    write_post,
 };
-pub use crabtime_module_bindings::{BlogDraft, PublishedPost};
+pub use crabtime_module_bindings::{DraftCursor, DraftHeader, PublishedPost};
+pub use draft_feed::Draft;
+use draft_feed::DraftFeed;
 use spacetimedb_sdk::{DbContext, NextReconnect, Table, TableWithPrimaryKey};
+use std::cell::Cell;
 use std::sync::{
     Arc, OnceLock,
     atomic::{AtomicBool, Ordering},
@@ -36,8 +45,14 @@ pub struct Rows {
     pub note_count: u64,
     pub recent_notes: Vec<NoteRow>,
     pub blog_admin: bool,
-    pub drafts: Vec<BlogDraft>,
+    pub drafts: Vec<DraftHeader>,
+    pub open_draft: Option<Draft>,
     pub published: Vec<PublishedPost>,
+}
+
+pub enum BlogWriteError {
+    Rejected(String),
+    Unconfirmed,
 }
 
 pub enum Event {
@@ -54,13 +69,19 @@ pub enum Event {
     },
     Offline(String),
     WriteFinished(Result<f64, String>),
-    BlogWriteFinished(Result<(), String>),
+    BlogWriteFinished(Result<(), BlogWriteError>),
 }
 
 pub struct Update {
     pub events: Vec<Event>,
     pub rows: Option<Rows>,
+    pub cursors: Option<Vec<Peer>>,
     pub ended: bool,
+}
+
+pub struct Peer {
+    pub cursor: DraftCursor,
+    pub name: Option<String>,
 }
 
 /// Exactly one caller drives `next_update`. Reducer invocations only enqueue work.
@@ -69,12 +90,23 @@ pub struct Client {
     events: mpsc::Receiver<Event>,
     emit: mpsc::Sender<Event>,
     dirty: Arc<AtomicBool>,
+    cursor_dirty: Arc<AtomicBool>,
+    cursor_live: Arc<AtomicBool>,
+    names_live: Arc<AtomicBool>,
+    draft_feed: DraftFeed,
+    prepared_catalog: Cell<bool>,
+    rows_ready: Cell<bool>,
 }
 
 impl Client {
     pub async fn connect(token: Option<String>) -> Result<Self, String> {
         let (emit, events) = mpsc::channel();
         let dirty = Arc::new(AtomicBool::new(false));
+        let cursor_dirty = Arc::new(AtomicBool::new(false));
+        let cursor_live = Arc::new(AtomicBool::new(false));
+        let names_live = Arc::new(AtomicBool::new(false));
+        let draft_feed = DraftFeed::default();
+        let with_editor = token.is_some();
         let bearer = Arc::new(token.clone().map(OnceLock::from).unwrap_or_default());
         let builder = DbConnection::builder()
             .with_uri(HOST)
@@ -89,7 +121,14 @@ impl Client {
                 }
             })
             .on_connect({
-                let (emit, dirty) = (emit.clone(), dirty.clone());
+                let (emit, dirty, cursor_dirty, cursor_live) = (
+                    emit.clone(),
+                    dirty.clone(),
+                    cursor_dirty.clone(),
+                    cursor_live.clone(),
+                );
+                let names_live = names_live.clone();
+                let catalog = draft_feed.catalog.clone();
                 move |conn, identity, token| {
                     // With a supplied bearer, the browser callback may return only the
                     // 60-second WebSocket credential. Keep the original for future reloads
@@ -123,9 +162,67 @@ impl Client {
                     let signal = changed(&dirty);
                     conn.db.editor_drafts().on_update(move |_, _, _| signal());
                     let signal = changed(&dirty);
+                    conn.db
+                        .editor_draft_headers()
+                        .on_insert(move |_, _| signal());
+                    let signal = changed(&dirty);
+                    conn.db
+                        .editor_draft_headers()
+                        .on_update(move |_, _, _| signal());
+                    let signal = changed(&dirty);
+                    conn.db
+                        .editor_draft_headers()
+                        .on_delete(move |_, _| signal());
+                    let signal = changed(&dirty);
+                    conn.db
+                        .editor_draft_blocks()
+                        .on_insert(move |_, _| signal());
+                    let signal = changed(&dirty);
+                    conn.db
+                        .editor_draft_blocks()
+                        .on_delete(move |_, _| signal());
+                    let signal = changed(&dirty);
                     conn.db.published_post().on_insert(move |_, _| signal());
                     let signal = changed(&dirty);
                     conn.db.published_post().on_update(move |_, _, _| signal());
+                    if with_editor {
+                        draft_feed::subscribe_catalog(conn, catalog, dirty.clone());
+                        let signal = changed(&cursor_dirty);
+                        conn.db.editor_cursors().on_insert(move |_, _| signal());
+                        let signal = changed(&cursor_dirty);
+                        conn.db.editor_cursors().on_update(move |_, _, _| signal());
+                        let signal = changed(&cursor_dirty);
+                        conn.db.editor_cursors().on_delete(move |_, _| signal());
+                        // Separate subscription so an older module still serves the journal.
+                        let ready = changed(&cursor_dirty);
+                        conn.subscription_builder()
+                            .on_applied(move |_| {
+                                cursor_live.store(true, Ordering::Relaxed);
+                                ready();
+                            })
+                            .on_error(|_, _| {})
+                            .add_query(|q| q.from.editor_cursors())
+                            .subscribe();
+                        let signal = changed(&cursor_dirty);
+                        conn.db.editor_names().on_insert(move |_, _| signal());
+                        let signal = changed(&cursor_dirty);
+                        conn.db.editor_names().on_update(move |_, _, _| signal());
+                        let signal = changed(&cursor_dirty);
+                        conn.db.editor_names().on_delete(move |_, _| signal());
+                        let ready = changed(&cursor_dirty);
+                        conn.subscription_builder()
+                            .on_applied(move |_| {
+                                names_live.store(true, Ordering::Relaxed);
+                                ready();
+                            })
+                            .on_error(|_, _| {})
+                            .add_query(|q| q.from.editor_names())
+                            .subscribe();
+                        conn.subscription_builder()
+                            .on_error(|_, _| {})
+                            .add_query(|q| q.from.draft_patch_support())
+                            .subscribe();
+                    }
 
                     // `on_applied` fires once for the initial snapshot and again after SDK
                     // replay. Neither the initial handshake nor socket reconnection means live.
@@ -143,7 +240,6 @@ impl Client {
                         .add_query(|q| q.from.counter())
                         .add_query(|q| q.from.notes())
                         .add_query(|q| q.from.blog_access())
-                        .add_query(|q| q.from.editor_drafts())
                         .add_query(|q| q.from.published_post())
                         .subscribe();
                 }
@@ -190,6 +286,12 @@ impl Client {
             emit,
             events,
             dirty,
+            cursor_dirty,
+            cursor_live,
+            names_live,
+            draft_feed,
+            prepared_catalog: Cell::new(false),
+            rows_ready: Cell::new(false),
         })
     }
 
@@ -204,14 +306,55 @@ impl Client {
             {
                 events.push(Event::Offline("Connection ended".into()));
             }
-            let rows = self
-                .dirty
-                .swap(false, Ordering::Relaxed)
+            for event in &events {
+                match event {
+                    Event::Live => self.rows_ready.set(true),
+                    Event::Replaying { .. } => {
+                        self.prepared_catalog.set(false);
+                        self.rows_ready.set(false);
+                        self.draft_feed.replaying();
+                    }
+                    Event::Authenticated { .. } | Event::Retrying { .. } | Event::Offline(_) => {
+                        self.rows_ready.set(false);
+                    }
+                    _ => {}
+                }
+            }
+            if self.rows_ready.get()
+                && self.draft_feed.compact()
+                && self.conn.db.blog_access().iter().any(|row| row.admin)
+                && !self.prepared_catalog.replace(true)
+            {
+                let _ = self.conn.reducers.prepare_draft_catalog();
+            }
+            // Optional catalog and block subscriptions can replay before
+            // blog_access. Never present that partial cache as lost editor
+            // access, which would close Studio and discard its working copy.
+            let rows = (self.rows_ready.get() && self.dirty.swap(false, Ordering::Relaxed))
                 .then(|| self.rows());
-            if ended || rows.is_some() || !events.is_empty() {
+            // Presence changes frequently; don't clone every draft and published
+            // document when the only thing that moved was a caret.
+            let cursors = self.cursor_dirty.swap(false, Ordering::Relaxed).then(|| {
+                let names = self.conn.db.editor_names();
+                self.conn
+                    .db
+                    .editor_cursors()
+                    .iter()
+                    .filter(|row| Some(row.connection) != self.conn.try_connection_id())
+                    .map(|cursor| Peer {
+                        name: names
+                            .connection()
+                            .find(&cursor.connection)
+                            .map(|row| row.name),
+                        cursor,
+                    })
+                    .collect()
+            });
+            if ended || rows.is_some() || cursors.is_some() || !events.is_empty() {
                 return Update {
                     events,
                     rows,
+                    cursors,
                     ended,
                 };
             }
@@ -233,8 +376,9 @@ impl Client {
             .collect();
         let mut published: Vec<_> = self.conn.db.published_post().iter().collect();
         published.sort_unstable_by_key(|post| std::cmp::Reverse((post.published_at, post.id)));
-        let mut drafts: Vec<_> = self.conn.db.editor_drafts().iter().collect();
+        let mut drafts = self.draft_feed.headers(&self.conn);
         drafts.sort_unstable_by(|a, b| a.title.cmp(&b.title).then(a.id.cmp(&b.id)));
+        let open_draft = self.draft_feed.active_draft(&self.conn, &drafts);
         Rows {
             counter: self
                 .conn
@@ -247,8 +391,21 @@ impl Client {
             recent_notes,
             blog_admin: self.conn.db.blog_access().iter().any(|row| row.admin),
             drafts,
+            open_draft,
             published,
         }
+    }
+
+    pub fn watch_draft(&self, id: Option<u128>) {
+        self.draft_feed.watch(id, &self.conn, &self.dirty);
+    }
+
+    pub fn cached_draft(&self, header: &DraftHeader) -> Option<Draft> {
+        self.draft_feed.cached_draft(&self.conn, header)
+    }
+
+    pub fn repair_draft_watch(&self) {
+        self.draft_feed.repair(&self.conn, &self.dirty);
     }
 
     pub fn increment(&self) -> Result<(), String> {
@@ -285,13 +442,90 @@ impl Client {
         let emit = self.emit.clone();
         self.conn
             .reducers
-            .write_post_then(id, expected_revision, title, document, publish, move |_, result| {
-                let result = result.unwrap_or_else(|_| {
-                    Err("Write failed or its result is unknown. Check the saved draft before retrying.".into())
-                });
+            .write_post_then(
+                id,
+                expected_revision,
+                title,
+                document,
+                publish,
+                move |_, result| {
+                    let result = result
+                        .map_err(|_| BlogWriteError::Unconfirmed)
+                        .and_then(|result| result.map_err(BlogWriteError::Rejected));
+                    let _ = emit.send(Event::BlogWriteFinished(result));
+                },
+            )
+            .map_err(|_| "Could not send blog write".into())
+    }
+
+    pub fn draft_patches_available(&self) -> bool {
+        self.conn
+            .db
+            .draft_patch_support()
+            .iter()
+            .any(|row| row.version == 1)
+    }
+
+    pub fn patch_draft(&self, id: u128, base_revision: u64, changes: String) -> Result<(), String> {
+        let emit = self.emit.clone();
+        let dirty = self.dirty.clone();
+        let compact = self.draft_feed.compact();
+        self.conn
+            .reducers
+            .patch_draft_then(id, base_revision, changes, move |ctx, result| {
+                // The SDK applies the reducer's transaction before this callback.
+                // Deliver its authoritative row with the acknowledgment, since
+                // it may contain changes from multiple other clients.
+                let result = result
+                    .map_err(|_| BlogWriteError::Unconfirmed)
+                    .and_then(|result| result.map_err(BlogWriteError::Rejected))
+                    .and_then(|()| {
+                        let revision = if compact {
+                            ctx.db
+                                .editor_draft_headers()
+                                .id()
+                                .find(&id)
+                                .map(|row| row.revision)
+                        } else {
+                            ctx.db
+                                .editor_drafts()
+                                .id()
+                                .find(&id)
+                                .map(|row| row.revision)
+                        };
+                        if revision.is_some_and(|revision| revision > base_revision) {
+                            dirty.store(true, Ordering::Relaxed);
+                            Ok(())
+                        } else {
+                            Err(BlogWriteError::Unconfirmed)
+                        }
+                    });
                 let _ = emit.send(Event::BlogWriteFinished(result));
             })
-            .map_err(|_| "Could not send blog write".into())
+            .map_err(|_| "Could not send draft changes".into())
+    }
+
+    pub fn share_cursor(&self, position: Option<(u128, u64, usize)>) -> bool {
+        if !self.collaboration_available() {
+            return false;
+        }
+        let (post, revision, caret) = position.unwrap_or_default();
+        self.conn
+            .reducers
+            .set_draft_cursor(post, revision, caret as u64)
+            .is_ok()
+    }
+
+    pub fn collaboration_available(&self) -> bool {
+        self.cursor_live.load(Ordering::Relaxed)
+    }
+
+    pub fn editor_names_available(&self) -> bool {
+        self.names_live.load(Ordering::Relaxed)
+    }
+
+    pub fn set_editor_name(&self, name: String) -> bool {
+        self.editor_names_available() && self.conn.reducers.set_editor_name(name).is_ok()
     }
 }
 

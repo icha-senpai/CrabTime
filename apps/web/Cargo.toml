@@ -10,6 +10,9 @@ crate-type = ["cdylib"]
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 crabtime-stdb-client.workspace = true
 crabtime-ui.workspace = true
+gpui.workspace = true
 gpui_platform.workspace = true
+js-sys = "=0.3.107"
 wasm-bindgen.workspace = true
-web-sys = { version = "=0.3.107", features = ["Document", "Location", "Window", "Storage", "console"] }
+wasm-bindgen-futures = "=0.4.80"
+web-sys = { version = "=0.3.107", features = ["Document", "EventTarget", "Location", "Window", "Storage", "console"] }

@@ -1,12 +1,26 @@
 # Validation
 
-These measurements are for the original counter and notes POC, before the blog editor was added. For the current feature see [CrabTime Journal](blog.md).
+The measurements below are for the original counter and notes POC, before the blog editor was added. For the current workflow see [CrabTime Journal](blog.md).
+
+## GPUI journal recheck
+
+- The Windows and WASM release builds used the existing `crabtime-journal` database. The browser assets were generated with `wasm-bindgen` 0.2.130. No module publication or schema migration was needed.
+- The Windows app reached **Live** with the existing editor credential and opened Studio. Visible Chrome for Testing 159.0.8154.107 rendered the public journal with WebGPU. Archive search narrowed the live list; article navigation, Back/Forward, article URL reload, and a 390-pixel-wide article layout were checked.
+- `cargo test --locked --release --workspace` and `cargo fmt --all --check` passed. For a complete save-and-publish cycle, use the [isolated journal smoke test](blog.md#smoke-test) rather than writing test posts to the shared journal.
+
+## Long-form Studio recheck
+
+- In an isolated SpaceTimeDB instance, saved a 140-block, 175,902-byte document with 1,155 characters per block and a 359-character title. The private save did not reach the public feed; explicitly publishing preserved the formatting.
+- An isolated Windows Studio rendered text alongside an attached PNG. The left/right and width controls moved it to the right and changed it from 40% to 45%. A second authorized Studio session on the same saved draft showed a peer cursor; an anonymous reader received no cursor rows and could not query the private cursor table.
+- The browser WASM reader rendered a published PNG beside its paragraph, an inline link, and nested numbering from the isolated instance. The shared `crabtime-journal` database was not republished or used for these writes.
+
+## Original counter and notes POC
 
 Test date: December 16, 2026. Windows 11 Home build 26300, x64 MSVC, Intel i7-14700KF, NVIDIA GeForce RTX 5080. Browser validation used a visible Chrome for Testing 159.0.8154.107 window, an isolated profile with sync and extensions disabled, and a 936 × 724 CSS-pixel viewport at DPR 1. SpaceTimeDB standalone 2.18.0 and the static site were both on loopback.
 
 ## Repeat the smoke test
 
-1. Follow [the build/run commands](../README.md#run-on-windows), including `--trace` and `?trace=1`. A fresh database should show counter `0`, zero notes, and distinct identities in the two independent clients.
+1. Follow [the build/run commands](../README.md#run-on-windows), including `--trace` and `?trace=1`, then open **Lab**. A fresh database should show counter `0`, zero notes, and distinct identities in the two independent clients.
 2. Click **+1 Increment** and send a unique note from Windows. Verify that both clients render the new count and note. Repeat from the browser. You can confirm the author and text in the database using `spacetime sql` without exposing any credentials.
 3. Leave both clients open. Stop only the local test server, wait about three seconds, then start it with the **same** data directory and JWT key paths. Expect `Reconnecting` → `Syncing` → `Live` with no page refresh or app restart. Confirm that the rows are restored, the identities match their values before the outage, and a fresh write is delivered to the peer.
 4. In a fresh browser profile, check that CrabTime obtains an identity and reports `Browser session saved`. Reload, then close and reopen the same profile at the same origin. Confirm the full trace identity is unchanged. Leave the authenticated tab open for more than 60 seconds, repeat the outage, then reload again. This distinguishes a persistent bearer from the one-minute transport token. A successful `POST /v1/identity/websocket-token` on a returning session can be inspected in the DevTools Network panel; do not copy its request headers or the WebSocket query string.

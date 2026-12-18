@@ -15,8 +15,68 @@
   <p id="boot" role="status">Loading CrabTime…</p>
   <script type="module">
     const status = document.querySelector("#boot");
+    window.crabtimePickPicture = (limit) => new Promise((resolve, reject) => {
+      const input = document.createElement("input");
+      input.type = "file";
+      input.accept = "image/png,image/jpeg,image/webp";
+      input.hidden = true;
+      document.body.append(input);
+      input.addEventListener("cancel", () => {
+        input.remove();
+        resolve(null);
+      }, { once: true });
+      input.addEventListener("change", async () => {
+        const file = input.files[0];
+        input.remove();
+        if (!file) return resolve(null);
+        if (file.size > limit) return reject("too-large");
+        try {
+          resolve(new Uint8Array(await file.arrayBuffer()));
+        } catch (error) {
+          reject(error);
+        }
+      }, { once: true });
+      try {
+        input.showPicker();
+      } catch (error) {
+        input.remove();
+        reject(error);
+      }
+    });
+    window.crabtimeReleaseManifest = async () => {
+      const response = await fetch("./release.json", {
+        cache: "no-store", redirect: "error",
+      });
+      if (response.status === 404) return null; // Standalone development build.
+      if (!response.ok || !response.body) throw new Error("Release feed unavailable");
+      const reader = response.body.getReader();
+      const utf8 = new TextDecoder("utf-8", { fatal: true });
+      let json = "", length = 0;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        length += value.byteLength;
+        if (length > 32768) {
+          await reader.cancel();
+          throw new Error("Release feed is too large");
+        }
+        json += utf8.decode(value, { stream: true });
+      }
+      const { manifest } = JSON.parse(json + utf8.decode());
+      if (typeof manifest !== "string") throw new Error("Invalid release envelope");
+      return manifest;
+    };
     try {
-      const { default: init } = await import("./crabtime.js");
+      const manifest = await window.crabtimeReleaseManifest();
+      let entry = "./crabtime.js";
+      if (manifest !== null) {
+        const { schema, revision } = JSON.parse(manifest);
+        if (schema !== 1 || !Number.isInteger(revision) || revision < 1 || revision > 4294967295) {
+          throw new Error("Invalid release revision");
+        }
+        entry = `./releases/${revision}/web/crabtime.js`;
+      }
+      const { default: init } = await import(entry);
       const wasm = await init();
       if (location.search === "?trace=1") {
         // Wasm capacity, not total renderer memory. Expose no auth/application state.

@@ -1,17 +1,78 @@
+#![cfg_attr(
+    all(windows, not(debug_assertions), not(test)),
+    windows_subsystem = "windows"
+)]
+
 use crabtime_stdb_client::{Client, DATABASE, HOST};
 use crabtime_ui::AdminReady;
 use gpui::{App, TaskExt};
 
+#[cfg(windows)]
+mod diagnostics;
+#[cfg(windows)]
+mod updates;
+
+#[cfg(all(windows, not(debug_assertions)))]
+fn attach_trace_console() {
+    use windows_sys::Win32::{
+        Foundation::INVALID_HANDLE_VALUE,
+        System::Console::{ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_OUTPUT_HANDLE},
+    };
+
+    // Keep redirected or inherited output. For an interactive shell, attach
+    // only on request and never allocate a new console if there is no parent.
+    unsafe {
+        let stdout = GetStdHandle(STD_OUTPUT_HANDLE);
+        if stdout.is_null() || stdout == INVALID_HANDLE_VALUE {
+            AttachConsole(ATTACH_PARENT_PROCESS);
+        }
+    }
+}
+
 fn main() {
+    #[cfg(windows)]
+    let setup = std::env::args().any(|arg| arg == "--setup")
+        || std::env::current_exe()
+            .ok()
+            .and_then(|path| path.file_stem().map(|s| s.to_owned()))
+            .is_some_and(|stem| stem.eq_ignore_ascii_case("CrabTimeSetup"));
+    #[cfg(windows)]
+    let updates = updates::backend(setup);
+    #[cfg(not(windows))]
+    let updates = None;
     let trace = std::env::args().any(|arg| arg == "--trace");
+    #[cfg(all(windows, not(debug_assertions)))]
+    if trace {
+        attach_trace_console();
+    }
     let reader = std::env::args().any(|arg| arg == "--reader");
+    let session_only = std::env::args().any(|arg| arg == "--session-only");
+    #[cfg(windows)]
+    let diagnostics_folder = {
+        let mode = if setup {
+            diagnostics::Mode::Setup
+        } else if reader {
+            diagnostics::Mode::Reader
+        } else {
+            diagnostics::Mode::Journal
+        };
+        diagnostics::start(mode, std::env::args().any(|arg| arg == "--diagnostics"));
+        diagnostics::directory()
+    };
+    #[cfg(not(windows))]
+    let diagnostics_folder = None;
     let supplied = (!reader)
         .then(|| std::env::var("CRABTIME_ADMIN_TOKEN").ok())
         .flatten()
         .filter(|t| !t.is_empty());
     gpui_platform::application().run(move |cx| {
+        #[cfg(windows)]
+        if setup && let Some(updates) = updates {
+            crabtime_ui::updates::open_setup(updates, cx);
+            return;
+        }
         let key = format!("{HOST}/{DATABASE}/crabtime-admin");
-        let admin_ready = supplied.clone().map(|token| {
+        let admin_ready = supplied.clone().filter(|_| !session_only).map(|token| {
             let key = key.clone();
             Box::new(move |cx: &App| {
                 cx.write_credentials(&key, "CrabTime admin", token.as_bytes())
@@ -20,6 +81,8 @@ fn main() {
         });
         let stored = (!reader && supplied.is_none()).then(|| cx.read_credentials(&key));
         let executor = cx.background_executor().clone();
+        #[cfg(windows)]
+        diagnostics::record(diagnostics::Event::OpeningJournal);
         let connecting = async move {
             let token = match stored {
                 Some(task) => task
@@ -32,7 +95,14 @@ fn main() {
             };
             let authenticating = token.is_some();
             // The native SDK handshake blocks, so start it off the GPUI window thread.
-            executor.spawn(Client::connect(token)).await.map_err(|error| {
+            let connection = executor.spawn(Client::connect(token)).await;
+            #[cfg(windows)]
+            diagnostics::record(if connection.is_ok() {
+                diagnostics::Event::JournalConnected
+            } else {
+                diagnostics::Event::JournalConnectionFailed
+            });
+            connection.map_err(|error| {
                 if authenticating {
                     format!("{error} Check the admin credential for {DATABASE}, or use --reader.")
                 } else {
@@ -48,7 +118,13 @@ fn main() {
                 save_token: None,
                 admin_ready,
                 trace: trace.then_some(|message| println!("crabtime {message}")),
+                navigation: None,
+                updates,
+                diagnostics_folder,
+                picture_picker: None,
             },
         );
     });
+    #[cfg(windows)]
+    diagnostics::record(diagnostics::Event::Closed);
 }

@@ -936,10 +936,17 @@ dependencies = [
 name = "crabtime-desktop"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "crabtime-stdb-client",
  "crabtime-ui",
  "gpui",
  "gpui_platform",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "url",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -984,6 +991,8 @@ dependencies = [
  "crabtime-domain",
  "crabtime-stdb-client",
  "gpui",
+ "serde",
+ "serde_json",
  "unicode-segmentation",
  "uuid",
 ]
@@ -994,8 +1003,11 @@ version = "0.1.0"
 dependencies = [
  "crabtime-stdb-client",
  "crabtime-ui",
+ "gpui",
  "gpui_platform",
+ "js-sys",
  "wasm-bindgen",
+ "wasm-bindgen-futures",
  "web-sys",
 ]
 

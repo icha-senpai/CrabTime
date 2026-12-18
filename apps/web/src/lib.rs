@@ -1,8 +1,72 @@
 #![cfg(target_arch = "wasm32")]
 
 use crabtime_stdb_client::{Client, DATABASE, HOST};
+use crabtime_ui::{
+    Navigation, Route, RouteListener,
+    updates::{ApplyUpdate, CURRENT_REVISION, Release, UpdateBackend},
+};
 use std::borrow::Cow;
 use wasm_bindgen::prelude::*;
+
+#[wasm_bindgen]
+extern "C" {
+    // The HTML bootstrap uses this same, same-origin feed reader to select the
+    // immutable asset path on a fresh page load.
+    #[wasm_bindgen(catch, js_name = crabtimeReleaseManifest)]
+    async fn release_manifest() -> Result<JsValue, JsValue>;
+
+    #[wasm_bindgen(catch, js_name = crabtimePickPicture)]
+    fn pick_picture(limit: u32) -> Result<js_sys::Promise, JsValue>;
+}
+
+fn choose_picture(
+    limit: u32,
+    cx: &mut gpui::App,
+) -> gpui::Task<Result<Option<Vec<u8>>, &'static str>> {
+    // Open the picker during the click, while the browser's user activation is live.
+    let picker = pick_picture(limit);
+    cx.spawn(async move |_| {
+        let result = wasm_bindgen_futures::JsFuture::from(
+            picker.map_err(|_| "Could not open the browser file picker.")?,
+        )
+        .await
+        .map_err(|error| {
+            if error.as_string().as_deref() == Some("too-large") {
+                "Choose an image no larger than 2 MiB."
+            } else {
+                "Could not open or read the selected image."
+            }
+        })?;
+        Ok((!result.is_null()).then(|| js_sys::Uint8Array::new(&result).to_vec()))
+    })
+}
+
+fn check_release(cx: &mut gpui::App) -> gpui::Task<Result<Option<Release>, String>> {
+    cx.spawn(async |_| {
+        let value = release_manifest()
+            .await
+            .map_err(|_| "Release feed unavailable.")?;
+        if value.is_null() {
+            Ok(None)
+        } else {
+            Release::parse(&value.as_string().ok_or("Invalid release feed.")?).map(Some)
+        }
+    })
+}
+
+fn update_web(_: Release, _: &mut gpui::App) -> gpui::Task<Result<ApplyUpdate, String>> {
+    gpui::Task::ready(Ok(Box::new(|_| {
+        gpui::Task::ready(
+            web_sys::window()
+                .ok_or_else(|| "No browser window to reload.".to_owned())
+                .and_then(|window| {
+                    window.location().reload().map_err(|_| {
+                        "The browser did not reload. Try refreshing the page.".to_owned()
+                    })
+                }),
+        )
+    })))
+}
 
 fn session_key() -> String {
     format!("crabtime:v1:{HOST}/{DATABASE}")
@@ -18,6 +82,46 @@ fn save_token(token: &str) -> bool {
 
 fn trace(message: &str) {
     web_sys::console::log_1(&format!("crabtime {message}").into());
+}
+
+fn browser_route() -> Route {
+    let fragment = web_sys::window()
+        .and_then(|window| window.location().hash().ok())
+        .unwrap_or_default();
+    Route::from_fragment(&fragment)
+}
+
+fn push_route(route: Route) {
+    if let Some(window) = web_sys::window() {
+        let location = window.location();
+        let fragment = route.fragment();
+        if location.hash().as_deref() != Ok(&fragment[..]) {
+            let _ = location.set_hash(&fragment);
+        }
+    }
+}
+
+fn listen_for_routes(listener: RouteListener) {
+    if let Some(window) = web_sys::window() {
+        let handler = Closure::<dyn FnMut()>::new(move || listener(browser_route()));
+        if window
+            .add_event_listener_with_callback("hashchange", handler.as_ref().unchecked_ref())
+            .is_ok()
+        {
+            // This listener has the lifetime of the single GPUI canvas.
+            handler.forget();
+        }
+    }
+}
+
+fn article_link(route: Route) -> Option<String> {
+    let location = web_sys::window()?.location();
+    Some(format!(
+        "{}{}{}",
+        location.origin().ok()?,
+        location.pathname().ok()?,
+        route.fragment()
+    ))
 }
 
 #[wasm_bindgen(start)]
@@ -56,6 +160,22 @@ pub fn start() {
                 save_token: Some(save_token),
                 admin_ready: None,
                 trace: tracing.then_some(trace),
+                navigation: Some(Navigation {
+                    initial: browser_route(),
+                    push: push_route,
+                    listen: listen_for_routes,
+                    link: article_link,
+                }),
+                updates: Some(UpdateBackend {
+                    current: CURRENT_REVISION
+                        .and_then(|revision| revision.parse().ok())
+                        .unwrap_or(0),
+                    check: check_release,
+                    stage: update_web,
+                    windows: false,
+                }),
+                diagnostics_folder: None,
+                picture_picker: Some(choose_picture),
             },
         );
     });

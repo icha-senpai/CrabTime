@@ -1,9 +1,11 @@
 # 🦀 CrabTime
 
-A Windows desktop app and a browser WASM app using the **same GPUI views and SpaceTimeDB Rust client**. CrabTime Journal has a read-only blog and an identity-gated writing dashboard. The original shared counter and notes are still available under **Counter & notes**. The browser uses plain HTML and the `wasm-bindgen` loader; there is no JavaScript frontend framework or TypeScript SDK.
+CrabTime is a neon after-hours journal. Read the latest posts, search the archive, or open an article directly in the browser. Write and publish in the Windows **Studio**. Both clients use the **same Rust GPUI views and SpaceTimeDB Rust client**. The browser's existing HTML shell and `wasm-bindgen` output only boot the WASM app; the screens, artwork, routing, and editor are Rust. The original shared counter and notes remain under **Lab**.
 
 - [Compatibility and upstream changes](docs/compatibility.md)
 - [Blog workflow and permissions](docs/blog.md)
+- [Stage releases and use CrabTime Setup](docs/releases.md)
+- [Read local Windows crash diagnostics](docs/diagnostics.md)
 - [Original counter/notes validation and measurements](docs/validation.md)
 
 ## Run on Windows
@@ -13,10 +15,23 @@ Use PowerShell at the repository root. Install [Rust via rustup](https://rustup.
 ### 1. Start the database
 
 Both clients default to the existing `crabtime-journal` database on the shared
-local SpaceTimeDB server at `http://127.0.0.1:3100`. If that database is already
-available, skip the standalone startup and module publication below. Run the
-desktop client without supplying an admin token if its credential is already
-saved for the shared endpoint, then build the browser client.
+local SpaceTimeDB server at `http://127.0.0.1:3100`. To resume that journal, skip
+the standalone startup and new-database publication below. The clients read
+existing posts as-is. For the extended formats, removed length caps, and
+draft presence, [upgrade the existing module in place](docs/blog.md#upgrading-an-existing-journal)
+before publishing new-format posts. Run Windows Studio using the shared endpoint's
+saved editor credential, then build the browser client:
+
+```powershell
+$env:CRABTIME_DATABASE = 'crabtime-journal'
+$env:CRABTIME_SPACETIME_URI = 'http://127.0.0.1:3100'
+cargo run --locked -p crabtime-desktop --release --target x86_64-pc-windows-msvc -- --trace
+```
+
+Set the same environment values in the terminal where you build the browser
+client. If resuming a journal stored in a separate standalone `target/crabtime-db`
+directory instead, restart that instance with its original JWT keys and set
+both clients to its endpoint. Do not publish a new database to resume an existing one.
 
 For a new isolated development instance, set these build-time overrides in
 each terminal used to build or run either client:
@@ -78,7 +93,7 @@ Copy-Item apps/web/index.html,assets/fonts/license.txt apps/web/dist
 python -m http.server 8080 --bind 127.0.0.1 --directory apps/web/dist
 ```
 
-Open [http://127.0.0.1:8080/?trace=1](http://127.0.0.1:8080/?trace=1) in a browser with WebGPU or WebGL2. For validation, use a visible [Chrome for Testing](https://googlechromelabs.github.io/chrome-for-testing/) window with a separate profile and sync and extensions disabled. Wait for **Live** in both apps. The desktop should open the **Writing dashboard**, and Chrome should show **Read blog**. On desktop, enter a title and body, select text for **Bold** or **Italic**, and click **Save draft**. Nothing new should appear in Chrome until you click **Publish**. Trace mode reports connection state, identity, and counts, not credentials or content.
+Open [http://127.0.0.1:8080/?trace=1](http://127.0.0.1:8080/?trace=1) in a browser with WebGPU or WebGL2. Wait for **Live**, then open **Archive** to search all published posts. Individual articles have shareable URLs. The Windows app opens **Studio** after SpaceTimeDB confirms the editor identity. For a publishing smoke test, use an isolated database: create and format a draft, click **Save private draft**, then **Preview** and **Publish now**. The browser should only show the post after publication. Trace mode reports connection state, identity, and counts, not credentials or content.
 
 ## Code layout
 
@@ -88,7 +103,7 @@ Open [http://127.0.0.1:8080/?trace=1](http://127.0.0.1:8080/?trace=1) in a brows
 | [`crates/domain`](crates/domain) | Shared rich-text document model, content validation and lab rules |
 | [`crates/module-bindings`](crates/module-bindings) | CLI-generated schema, reducer and query bindings used by both clients |
 | [`crates/stdb-client`](crates/stdb-client) | SDK connection, typed subscriptions, writes, reconnect lifecycle and view snapshots |
-| [`crates/ui`](crates/ui) | Shared GPUI editor, dashboard, blog reader and lab; disables writes until the subscription is ready |
+| [`crates/ui`](crates/ui) | Shared GPUI home, searchable archive, article view, artwork, editor and lab |
 | [`apps/desktop`](apps/desktop) | Windows GPUI bootstrap and stdout trace |
 | [`apps/web`](apps/web) | WASM bootstrap, font registration, origin-scoped `localStorage` and console trace |
 | [`assets`](assets) | Shared red crab mark and embedded IBM Plex Sans with its SIL Open Font License |

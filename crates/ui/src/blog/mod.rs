@@ -1,12 +1,25 @@
 mod buffer;
+mod collaboration;
+mod colors;
 mod field;
+mod flow;
+mod library;
+mod merge;
+mod toolbar;
 
-use crate::{Board, button, panel};
-use buffer::Mark;
-use crabtime_domain::blog::{BlockKind, Document};
-use crabtime_stdb_client::{BlogDraft, PublishedPost};
-use field::{Field, SaveDraft};
-use gpui::{App, ClickEvent, Context, Entity, FontWeight, Window, div, prelude::*, rgb};
+use crate::{
+    Board, Route,
+    after_dark::{EDGE, INSET, MINT, MUTED, PEACH, action, label},
+    button, panel,
+};
+use crabtime_domain::blog::{
+    BlockKind, Document, DraftPatch, ImageAttachment, ImageSide, https_link, image_type,
+};
+use crabtime_stdb_client::{BlogWriteError, Draft, PublishedPost};
+use field::{CloseMenu, Field, FindInDraft, FindNext, FindPrevious, OpenInsertBlocks, SaveDraft};
+use gpui::{Context, Entity, FontWeight, Window, div, prelude::*, px, rgb};
+use std::{ops::Range, rc::Rc, sync::Arc};
+use toolbar::{PanelKind, Ribbon};
 
 pub(crate) use field::Field as TextField;
 pub(super) use field::{SendNote, bind_keys};
@@ -14,7 +27,45 @@ pub(super) use field::{SendNote, bind_keys};
 #[derive(Clone, Default, PartialEq, Eq)]
 struct Form {
     title: String,
-    document: Document,
+    document: Rc<Document>,
+}
+
+struct FindPanel {
+    query: Entity<Field>,
+    replacement: Entity<Field>,
+}
+
+enum Inspector {
+    Link {
+        range: Range<usize>,
+        generation: u64,
+        input: Entity<Field>,
+    },
+    Alt {
+        caret: usize,
+        generation: u64,
+        input: Entity<Field>,
+    },
+}
+
+fn next_match(ranges: &[Range<usize>], selection: Range<usize>, backwards: bool) -> Option<usize> {
+    if ranges.is_empty() {
+        return None;
+    }
+    if backwards {
+        let before = ranges.partition_point(|range| range.end <= selection.start);
+        Some(before.checked_sub(1).unwrap_or(ranges.len() - 1))
+    } else {
+        let after = ranges.partition_point(|range| range.start < selection.end);
+        Some(if after < ranges.len() { after } else { 0 })
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WriteKind {
+    Snapshot,
+    Patch,
+    Publish,
 }
 
 pub(super) struct Editor {
@@ -23,8 +74,17 @@ pub(super) struct Editor {
     title: Entity<Field>,
     body: Entity<Field>,
     saved: Form,
-    pending: Option<(Form, bool)>,
+    pending: Option<(Form, WriteKind)>,
+    unconfirmed: Option<Form>,
+    preview: Option<Entity<Field>>,
+    find: Option<FindPanel>,
+    outline: bool,
+    ribbon: Option<Ribbon>,
+    inspector: Option<Inspector>,
+    picking_picture: bool,
+    picture_issue: Option<&'static str>,
     notice: String,
+    draft_sync: collaboration::DraftSync,
 }
 
 impl Editor {
@@ -37,7 +97,7 @@ impl Editor {
         let body = cx.new(|cx| Field::body(&form.document, cx));
         cx.observe(&title, |_, _, cx| cx.notify()).detach();
         cx.observe(&body, |_, _, cx| cx.notify()).detach();
-        form.document = body.read(cx).document();
+        form.document = body.read(cx).summary().document.clone();
         Self {
             id,
             revision,
@@ -45,38 +105,89 @@ impl Editor {
             body,
             saved: form,
             pending: None,
+            unconfirmed: None,
+            preview: None,
+            find: None,
+            outline: false,
+            ribbon: None,
+            inspector: None,
+            picking_picture: false,
+            picture_issue: None,
             notice: String::new(),
+            draft_sync: collaboration::DraftSync::default(),
         }
     }
 
-    fn open(row: &BlogDraft, cx: &mut Context<Board>) -> Result<Self, &'static str> {
+    fn open(row: &Draft, cx: &mut Context<Board>) -> Self {
         let form = Form {
             title: row.title.clone(),
-            document: Document::decode(&row.document)?,
+            document: Rc::new(row.document.clone()),
         };
-        Ok(Self::from_form(row.id, row.revision, form, cx))
+        Self::from_form(row.id, row.revision, form, cx)
+    }
+
+    fn open_published(row: &PublishedPost, cx: &mut Context<Board>) -> Result<Self, &'static str> {
+        let form = Form {
+            title: row.title.clone(),
+            document: Rc::new(Document::decode(&row.document)?),
+        };
+        Ok(Self::from_form(row.id, 0, form, cx))
     }
 
     fn form(&self, cx: &gpui::App) -> Form {
         Form {
             title: self.title.read(cx).text().trim().into(),
-            document: self.body.read(cx).document(),
+            document: self.body.read(cx).summary().document.clone(),
         }
     }
 
-    pub(super) fn finish(&mut self, result: Result<(), String>) {
-        if let Some((form, publish)) = self.pending.take() {
+    pub(crate) fn can_restart(&self, cx: &gpui::App) -> bool {
+        self.pending.is_none()
+            && self.unconfirmed.is_none()
+            && self.inspector.is_none()
+            && !self.picking_picture
+            && !self.title.read(cx).input_busy()
+            && !self.body.read(cx).input_busy()
+            && self.form(cx) == self.saved
+    }
+
+    pub(super) fn finish(&mut self, result: Result<(), BlogWriteError>) {
+        if let Some((form, kind)) = self.pending.take() {
             match result {
                 Ok(()) => {
                     self.saved = form;
-                    self.revision += 1;
-                    self.notice = if publish {
+                    if kind != WriteKind::Patch {
+                        self.revision += 1;
+                    }
+                    // A patch can skip revisions. Keep the submitted form as
+                    // the base for any further typing; sync_draft adopts the
+                    // authoritative row delivered with this acknowledgment.
+                    if kind == WriteKind::Publish {
+                        self.preview = None;
+                    }
+                    self.notice = if kind == WriteKind::Publish {
                         "Published. Readers now see this version.".into()
                     } else {
                         "Draft saved. The public version is unchanged.".into()
                     };
                 }
-                Err(error) => self.notice = error,
+                Err(BlogWriteError::Unconfirmed) => {
+                    self.unconfirmed = Some(form);
+                    self.notice = "Save not confirmed. Studio will compare it with the journal before saving again.".into();
+                }
+                Err(BlogWriteError::Rejected(error)) => {
+                    self.notice = if error.contains("Invalid blog document")
+                        && form.document.blocks.iter().any(|block| {
+                            block
+                                .image
+                                .as_ref()
+                                .is_some_and(|image| matches!(image.side, ImageSide::Free(_)))
+                        }) {
+                        "The journal needs the updated module to save custom image placements. Your edits are still here.".into()
+                    } else {
+                        error
+                    };
+                }
             }
         }
     }
@@ -90,74 +201,180 @@ impl Board {
         };
         if !self.live
             || !self.rows.as_ref().is_some_and(|rows| rows.blog_admin)
+            || self.rows.as_ref().is_some_and(|rows| {
+                rows.drafts
+                    .iter()
+                    .any(|row| row.id == editor.id && row.revision != editor.revision)
+            })
             || editor.pending.is_some()
+            || editor.unconfirmed.is_some()
+            || (publish && editor.preview.is_none())
         {
             return;
         }
         let form = editor.form(cx);
-        let result = form.document.encode().and_then(|document| {
+        let patch = (!publish && editor.revision > 0 && client.draft_patches_available())
+            .then(|| {
+                DraftPatch::between(
+                    &editor.saved.title,
+                    &editor.saved.document,
+                    &form.title,
+                    &form.document,
+                )
+            })
+            .flatten();
+        let kind = if publish {
+            WriteKind::Publish
+        } else if patch.is_some() {
+            WriteKind::Patch
+        } else {
+            WriteKind::Snapshot
+        };
+        let result = (|| -> Result<(), String> {
             let _ = crabtime_domain::blog::title(&form.title)?;
-            if publish && (form.title.is_empty() || !form.document.has_text()) {
-                return Err("Give the post a title and some text before publishing");
+            if publish && (form.title.is_empty() || !form.document.has_content()) {
+                return Err("Give the post a title and some content before publishing".into());
             }
-            Ok(document)
-        });
+            if let Some(patch) = patch {
+                client.patch_draft(editor.id, editor.revision, patch.encode()?)
+            } else {
+                client.write_post(
+                    editor.id,
+                    editor.revision,
+                    form.title.clone(),
+                    form.document.encode()?,
+                    publish,
+                )
+            }
+        })();
         editor.notice = match result {
-            Ok(document) => match client.write_post(
-                editor.id,
-                editor.revision,
-                form.title.clone(),
-                document,
-                publish,
-            ) {
-                Ok(()) => {
-                    editor.pending = Some((form, publish));
-                    "Waiting for the server…".into()
-                }
-                Err(error) => error,
-            },
-            Err(error) => error.into(),
+            Ok(()) => {
+                editor.pending = Some((form, kind));
+                editor.draft_sync.pause_autosave();
+                "Waiting for the server…".into()
+            }
+            Err(error) => error,
         };
         cx.notify();
     }
 
-    fn open_draft(&mut self, id: u128, window: &mut Window, cx: &mut Context<Self>) {
-        let row = self
-            .rows
-            .as_ref()
-            .and_then(|rows| rows.drafts.iter().find(|draft| draft.id == id));
-        if let Some(row) = row {
-            match Editor::open(row, cx) {
-                Ok(editor) => {
+    fn open_entry(&mut self, id: u128, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(rows) = &self.rows {
+            let opened = if let Some(header) = rows.drafts.iter().find(|draft| draft.id == id) {
+                let Some(client) = &self.client else { return };
+                client.watch_draft(Some(id));
+                if let Some(draft) = client.cached_draft(header) {
+                    Some(Ok(Editor::open(&draft, cx)))
+                } else {
+                    self.opening_draft = Some(id);
+                    self.editor = None;
+                    self.navigate(Route::Studio, cx);
+                    cx.notify();
+                    return;
+                }
+            } else {
+                rows.published
+                    .iter()
+                    .find(|post| post.id == id)
+                    .map(|post| Editor::open_published(post, cx))
+            };
+            match opened {
+                Some(Ok(editor)) => {
+                    if let Some(client) = &self.client {
+                        client.watch_draft(Some(id));
+                    }
                     let focus = editor.title.read(cx).focus.clone();
                     window.focus(&focus, cx);
+                    self.opening_draft = None;
                     self.editor = Some(editor);
+                    self.navigate(Route::Studio, cx);
                 }
-                Err(error) => {
+                Some(Err(error)) => {
                     if let Some(editor) = &mut self.editor {
                         editor.notice = error.into();
+                    } else {
+                        self.notice = error.into();
                     }
                 }
+                None => {}
             }
         }
         cx.notify();
     }
 
+    pub(super) fn finish_opening_draft(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.opening_draft else { return };
+        let Some(draft) = self
+            .rows
+            .as_ref()
+            .and_then(|rows| rows.open_draft.as_ref())
+            .filter(|draft| draft.id == id)
+        else {
+            return;
+        };
+        self.editor = Some(Editor::open(draft, cx));
+        self.opening_draft = None;
+        self.focus_opened_draft = true;
+    }
+
+    pub(super) fn focus_draft_title(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(editor) = &self.editor {
+            window.focus(&editor.title.read(cx).focus.clone(), cx);
+        }
+    }
+
     fn new_blog_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .editor
+            .as_ref()
+            .is_some_and(|editor| !editor.can_restart(cx))
+        {
+            return;
+        }
         let editor = Editor::new(cx);
+        if let Some(client) = &self.client {
+            client.watch_draft(Some(editor.id));
+        }
         let focus = editor.title.read(cx).focus.clone();
         window.focus(&focus, cx);
+        self.opening_draft = None;
         self.editor = Some(editor);
+        self.navigate(Route::Studio, cx);
         cx.notify();
     }
 
     fn discard_blog_edits(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(editor) = &self.editor {
-            if editor.revision == 0 {
-                self.new_blog_draft(window, cx);
+            if self.rows.as_ref().is_some_and(|rows| {
+                rows.drafts.iter().any(|row| row.id == editor.id)
+                    || rows.published.iter().any(|row| row.id == editor.id)
+            }) {
+                self.open_entry(editor.id, window, cx);
             } else {
-                self.open_draft(editor.id, window, cx);
+                if let Some(client) = &self.client {
+                    client.watch_draft(None);
+                }
+                self.editor = None;
+                cx.notify();
             }
+        }
+    }
+
+    fn preview_blog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(editor) = &mut self.editor {
+            if editor.preview.take().is_some() {
+                let focus = editor.body.read(cx).focus.clone();
+                window.focus(&focus, cx);
+            } else {
+                let Form { title, document } = editor.form(cx);
+                let title = if title.is_empty() {
+                    "Untitled post".into()
+                } else {
+                    title
+                };
+                editor.preview = Some(cx.new(|cx| Field::article(&title, &document, cx)));
+            }
+            cx.notify();
         }
     }
 
@@ -174,34 +391,532 @@ impl Board {
         }
     }
 
-    pub(super) fn render_dashboard(
+    fn open_inspector(&mut self, link: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = &mut self.editor else {
+            return;
+        };
+        let body = editor.body.read(cx);
+        let generation = body.generation();
+        if link {
+            let (range, url) = body.link_selection();
+            if range.is_empty() {
+                editor.notice = "Select text to turn it into a link.".into();
+                cx.notify();
+                return;
+            }
+            let url = url.unwrap_or_default().to_owned();
+            let input = cx.new(|cx| Field::input(&url, "https://…", cx));
+            window.focus(&input.read(cx).focus.clone(), cx);
+            editor.inspector = Some(Inspector::Link {
+                range,
+                generation,
+                input,
+            });
+        } else if let Some(image) = body.paragraph_image() {
+            let caret = body.caret();
+            let alt = image.alt.clone();
+            let input = cx.new(|cx| Field::input(&alt, "Describe the image…", cx));
+            window.focus(&input.read(cx).focus.clone(), cx);
+            editor.inspector = Some(Inspector::Alt {
+                caret,
+                generation,
+                input,
+            });
+        }
+        cx.notify();
+    }
+
+    fn commit_inspector(&mut self, remove_link: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = &mut self.editor else {
+            return;
+        };
+        let Some(inspector) = editor.inspector.take() else {
+            return;
+        };
+        let generation = match &inspector {
+            Inspector::Link { generation, .. } | Inspector::Alt { generation, .. } => *generation,
+        };
+        if editor.body.read(cx).generation() != generation {
+            editor.notice = "The post changed. Open the link or image controls again.".into();
+            cx.notify();
+            return;
+        }
+        let error = match &inspector {
+            Inspector::Link { range, input, .. } => {
+                let url = input.read(cx).text();
+                if remove_link || https_link(url.trim()) {
+                    editor.body.update(cx, |field, cx| {
+                        field.set_link(range.clone(), (!remove_link).then_some(url.trim()), cx)
+                    });
+                    None
+                } else {
+                    Some("Enter an HTTPS URL without credentials.")
+                }
+            }
+            Inspector::Alt { caret, input, .. } => {
+                let alt = input.read(cx).text().trim().to_owned();
+                if alt.is_empty() {
+                    Some("Describe the image before applying.")
+                } else {
+                    editor.body.update(cx, |field, cx| {
+                        field.reveal_range(*caret..*caret, window, cx);
+                        if let Some(mut image) = field.paragraph_image().cloned() {
+                            image.alt = alt;
+                            field.set_image(Some(image), cx);
+                        }
+                    });
+                    None
+                }
+            }
+        };
+        if let Some(error) = error {
+            editor.inspector = Some(inspector);
+            editor.notice = error.into();
+        } else {
+            editor.notice.clear();
+            window.focus(&editor.body.read(cx).focus.clone(), cx);
+        }
+        cx.notify();
+    }
+
+    fn choose_picture(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        const MAX_BYTES: u32 = 2 * 1024 * 1024;
+        let Some(editor) = &mut self.editor else {
+            return;
+        };
+        if editor.picking_picture {
+            return;
+        }
+        let field = editor.body.clone();
+        let caret = field.read(cx).caret();
+        let generation = field.read(cx).generation();
+        editor.picking_picture = true;
+        editor.picture_issue = None;
+        cx.notify();
+        let picker = if let Some(picker) = self.picture_picker {
+            picker(MAX_BYTES, cx)
+        } else {
+            let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
+                files: true,
+                directories: false,
+                multiple: false,
+                prompt: Some("Embed a PNG, JPEG or WebP".into()),
+            });
+            let executor = cx.background_executor().clone();
+            cx.spawn(async move |_, _| {
+                let paths = paths
+                    .await
+                    .map_err(|_| "Could not open the file picker.")?
+                    .map_err(|_| "Could not open the file picker.")?;
+                let Some(path) = paths.into_iter().flatten().next() else {
+                    return Ok(None);
+                };
+                executor
+                    .spawn(async move {
+                        use std::io::Read as _;
+                        let file =
+                            std::fs::File::open(path).map_err(|_| "Could not read that image.")?;
+                        let mut bytes = Vec::new();
+                        file.take(u64::from(MAX_BYTES) + 1)
+                            .read_to_end(&mut bytes)
+                            .map_err(|_| "Could not read that image.")?;
+                        Ok(Some(bytes))
+                    })
+                    .await
+            })
+        };
+        cx.spawn_in(window, async move |view, cx| {
+            let result = picker.await.and_then(|bytes| {
+                bytes
+                    .map(|bytes| {
+                        if bytes.len() > MAX_BYTES as usize {
+                            return Err("Choose an image no larger than 2 MiB.");
+                        }
+                        image_type(&bytes).ok_or("Choose a PNG, JPEG or WebP image.")?;
+                        Ok(Arc::new(bytes))
+                    })
+                    .transpose()
+            });
+            let _ = view.update_in(cx, |board, window, cx| {
+                let Some(editor) = board.editor.as_mut().filter(|editor| editor.body == field)
+                else {
+                    return;
+                };
+                editor.picking_picture = false;
+                if editor.preview.is_some() || matches!(result, Ok(None)) {
+                    return;
+                }
+                if field.read(cx).generation() != generation {
+                    editor.picture_issue =
+                        Some("The post changed while the file was open. Choose the image again.");
+                    cx.notify();
+                    return;
+                }
+                match result {
+                    Ok(Some(bytes)) => {
+                        field.update(cx, |field, cx| {
+                            field.reveal_range(caret..caret, window, cx);
+                            let mut image = field.paragraph_image().cloned().unwrap_or_else(|| {
+                                ImageAttachment {
+                                    bytes: bytes.clone(),
+                                    alt: "Attached image".into(),
+                                    side: ImageSide::Right,
+                                    width_percent: 40,
+                                }
+                            });
+                            image.bytes = bytes;
+                            field.set_image(Some(image), cx);
+                        });
+                        board.open_inspector(false, window, cx);
+                    }
+                    Err(error) => {
+                        editor.picture_issue = Some(error);
+                        cx.notify();
+                    }
+                    Ok(None) => {}
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn change_image(
         &self,
-        _window: &Window,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(ImageAttachment) -> Option<ImageAttachment>,
+    ) {
+        self.edit_body(window, cx, |field, _, cx| {
+            if let Some(image) = field.paragraph_image().cloned() {
+                field.set_image(change(image), cx);
+            }
+        });
+    }
+
+    fn focus_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self
+            .editor
+            .as_mut()
+            .filter(|editor| editor.preview.is_none())
+        else {
+            return;
+        };
+        let find = editor.find.get_or_insert_with(|| {
+            let query = cx.new(Field::find_field);
+            let replacement = cx.new(|cx| Field::search("Replace with…", cx));
+            cx.observe(&query, |_, _, cx| cx.notify()).detach();
+            FindPanel { query, replacement }
+        });
+        window.focus(&find.query.read(cx).focus.clone(), cx);
+        cx.notify();
+    }
+
+    fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(editor) = &mut self.editor {
+            editor.find = None;
+            window.focus(&editor.body.read(cx).focus.clone(), cx);
+            cx.notify();
+        }
+    }
+
+    fn find_step(&mut self, backwards: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self
+            .editor
+            .as_ref()
+            .filter(|editor| editor.preview.is_none())
+        else {
+            return;
+        };
+        let Some(find) = &editor.find else {
+            self.focus_find(window, cx);
+            return;
+        };
+        let body = editor.body.read(cx);
+        let ranges = body.find_ranges(&find.query.read(cx).text());
+        if let Some(index) = next_match(&ranges, body.selected_range(), backwards) {
+            self.edit_body(window, cx, |field, window, cx| {
+                field.reveal_range(ranges[index].clone(), window, cx)
+            });
+        }
+    }
+
+    fn replace_found(&self, all: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self
+            .editor
+            .as_ref()
+            .filter(|editor| editor.preview.is_none())
+        else {
+            return;
+        };
+        let Some(find) = &editor.find else { return };
+        let body = editor.body.read(cx);
+        let matches = body.find_ranges(&find.query.read(cx).text());
+        let ranges = if all {
+            &matches[..]
+        } else {
+            let selection = body.selected_range();
+            let current = matches
+                .binary_search_by_key(&selection.start, |range| range.start)
+                .ok()
+                .filter(|index| matches[*index] == selection);
+            let Some(index) = current.or_else(|| next_match(&matches, selection, false)) else {
+                return;
+            };
+            &matches[index..=index]
+        };
+        let replacement = find.replacement.read(cx).text();
+        self.edit_body(window, cx, |field, window, cx| {
+            field.replace_found(ranges, &replacement, window, cx)
+        });
+    }
+
+    fn render_find(&self, editor: &Editor, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        let find = editor.find.as_ref()?;
+        let query = find.query.read(cx).text();
+        let count = editor.body.read(cx).find_ranges(&query).len();
+        let status = if query.is_empty() {
+            "Type a search phrase".into()
+        } else if count == 1 {
+            "1 match".into()
+        } else {
+            format!("{count} matches")
+        };
+        Some(
+            div()
+                .p_3()
+                .rounded_md()
+                .border_1()
+                .border_color(rgb(EDGE))
+                .bg(rgb(INSET))
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(label("FIND & REPLACE"))
+                        .child(button(
+                            "find-close",
+                            "Close",
+                            true,
+                            cx.listener(|b, _, w, cx| b.close_find(w, cx)),
+                        )),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(div().flex_1().min_w(px(155.)).child(find.query.clone()))
+                        .child(button(
+                            "find-prev",
+                            "Previous",
+                            count > 0,
+                            cx.listener(|b, _, w, cx| b.find_step(true, w, cx)),
+                        ))
+                        .child(button(
+                            "find-next",
+                            "Next",
+                            count > 0,
+                            cx.listener(|b, _, w, cx| b.find_step(false, w, cx)),
+                        )),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(155.))
+                                .child(find.replacement.clone()),
+                        )
+                        .child(button(
+                            "replace-one",
+                            "Replace",
+                            count > 0,
+                            cx.listener(|b, _, w, cx| b.replace_found(false, w, cx)),
+                        ))
+                        .child(button(
+                            "replace-all",
+                            "Replace all",
+                            count > 0,
+                            cx.listener(|b, _, w, cx| b.replace_found(true, w, cx)),
+                        )),
+                )
+                .child(div().text_xs().text_color(rgb(MUTED)).child(status)),
+        )
+    }
+
+    fn render_outline(
+        headings: Vec<(Range<usize>, BlockKind, String)>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let mut root = div().flex().flex_col().gap_4();
+        div()
+            .id("draft-outline")
+            .max_h(px(172.))
+            .overflow_y_scroll()
+            .p_3()
+            .rounded_md()
+            .border_1()
+            .border_color(rgb(EDGE))
+            .bg(rgb(INSET))
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(label("POST OUTLINE"))
+            .when(headings.is_empty(), |el| {
+                el.child(
+                    div()
+                        .text_sm()
+                        .text_color(rgb(MUTED))
+                        .child("Add headings or subheadings to jump between sections."),
+                )
+            })
+            .children(headings.into_iter().map(|(range, kind, text)| {
+                let start = range.start;
+                let level = kind.heading_level().unwrap_or(1);
+                div()
+                    .text_sm()
+                    .id(format!("jump-heading-{start}"))
+                    .pl(px(8. + (level - 1) as f32 * 12.))
+                    .pr_2()
+                    .py_1()
+                    .tab_index(0)
+                    .cursor_pointer()
+                    .hover(|style| style.bg(rgb(0x422343)))
+                    .on_click(cx.listener(move |board, _, window, cx| {
+                        board.edit_body(window, cx, |field, window, cx| {
+                            field.reveal_range(start..start, window, cx);
+                        })
+                    }))
+                    .child(format!(
+                        "H{level}  {}",
+                        if text.is_empty() {
+                            "Untitled section"
+                        } else {
+                            &text
+                        }
+                    ))
+            }))
+    }
+
+    pub(super) fn render_dashboard(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let switching = self
+            .editor
+            .as_ref()
+            .is_none_or(|editor| editor.can_restart(cx));
+        let root = crate::after_dark::article_column()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div().child(label("// CONTROL ROOM")).child(
+                            div()
+                                .text_3xl()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child("Writing studio."),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .child(button(
+                                "open-library",
+                                "Library ↗",
+                                true,
+                                cx.listener(|board, _, _, cx| {
+                                    board.navigate(Route::StudioLibrary, cx)
+                                }),
+                            ))
+                            .child(action(
+                                "new-post",
+                                "+ New post",
+                                true,
+                                switching,
+                                cx.listener(|board, _, w, cx| board.new_blog_draft(w, cx)),
+                            )),
+                    ),
+            );
         let Some(editor) = &self.editor else {
-            return root.child("The dashboard is unavailable.");
+            return root.child(
+                panel()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(label(if self.opening_draft.is_some() {
+                        "LOADING DRAFT"
+                    } else {
+                        "NO POST OPEN"
+                    }))
+                    .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child(
+                        if self.opening_draft.is_some() {
+                            "Opening the saved draft…"
+                        } else {
+                            "Ready when you are."
+                        },
+                    ))
+                    .child(
+                        div()
+                            .text_color(rgb(MUTED))
+                            .child(if self.opening_draft.is_some() {
+                                "Waiting for the complete saved revision."
+                            } else {
+                                "Start a new post or pick one from the Library."
+                            }),
+                    ),
+            );
         };
         let drafts = self
             .rows
             .as_ref()
-            .map(|r| r.drafts.as_slice())
-            .unwrap_or_default();
-        let dirty = editor.form(cx) != editor.saved;
-        let switching = !dirty && editor.pending.is_none();
-        let enabled = self.live && editor.pending.is_none();
-        let body = editor.body.read(cx);
-        let kind = body.kind();
-        let bold = body.mark_active(Mark::Bold);
-        let italic = body.mark_active(Mark::Italic);
-        let can_undo = body.can_undo();
-        let can_redo = body.can_redo();
-        let issue = body.issue.or(editor.title.read(cx).issue);
+            .map_or(&[][..], |rows| rows.drafts.as_slice());
+        let published = self
+            .rows
+            .as_ref()
+            .map_or(&[][..], |rows| rows.published.as_slice());
+        let form = editor.form(cx);
+        let dirty = form != editor.saved || editor.unconfirmed.is_some();
         let selected = drafts.iter().find(|d| d.id == editor.id);
-        let status = if dirty {
+        let on_site = published.iter().any(|row| row.id == editor.id);
+        let stale = selected.is_some_and(|row| row.revision != editor.revision);
+        let conflict = selected.and_then(|row| {
+            editor
+                .draft_sync
+                .conflict_at(row.revision, editor.generations(cx))
+        });
+        let enabled =
+            self.live && editor.pending.is_none() && editor.unconfirmed.is_none() && !stale;
+        let body = editor.body.read(cx);
+        let issue = body.issue.or(editor.title.read(cx).issue);
+        let status = if conflict.is_some() {
+            "Edits overlap"
+        } else if editor.unconfirmed.is_some() {
+            "Checking last save"
+        } else if stale {
+            "Saved version changed elsewhere"
+        } else if dirty {
             "Unsaved edits"
-        } else if selected.is_some_and(|r| r.published_revision == r.revision) {
+        } else if on_site && selected.is_none_or(|r| r.published_revision == r.revision) {
             "Published"
         } else if selected.is_some_and(|r| r.published_revision > 0) {
             "Published · unpublished draft changes"
@@ -210,303 +925,180 @@ impl Board {
         } else {
             "New draft"
         };
-        root = root.child(
+        let words = body.summary().words;
+        let previewing = editor.preview.is_some();
+        let headings = (editor.outline && !previewing).then(|| body.headings().collect());
+        let publishable = !form.title.is_empty() && form.document.has_content();
+        let inspector = editor.inspector.as_ref().map(|inspector| {
+            let (input, name, link) = match inspector {
+                Inspector::Link { input, .. } => (input, "EDIT LINK", true),
+                Inspector::Alt { input, .. } => (input, "IMAGE DESCRIPTION", false),
+            };
             div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap_2()
-                .child(
-                    div()
-                        .text_3xl()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child("Writing dashboard"),
-                )
-                .child(button(
-                    "new-post",
-                    "New draft",
-                    switching,
-                    cx.listener(|board, _, w, cx| board.new_blog_draft(w, cx)),
-                )),
-        );
-        let saved_posts = panel()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child("Saved posts")
-            .when(drafts.is_empty(), |el| {
-                el.child(
-                    div()
-                        .text_sm()
-                        .text_color(rgb(0xa9bbcc))
-                        .child("No saved drafts yet."),
-                )
-            })
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .children(drafts.iter().map(|draft| {
-                        let id = draft.id;
-                        let label = if draft.title.is_empty() {
-                            "Untitled draft".into()
-                        } else {
-                            draft.title.clone()
-                        };
-                        button(
-                            format!("saved-{id:x}"),
-                            label,
-                            switching,
-                            cx.listener(move |board, _, w, cx| board.open_draft(id, w, cx)),
-                        )
-                    })),
-            );
-        let toolbar = div()
-            .flex()
-            .items_center()
-            .flex_wrap()
-            .gap_1()
-            .children(
-                [
-                    ("paragraph", "Text", BlockKind::Paragraph),
-                    ("heading", "Heading", BlockKind::Heading),
-                    ("bullet", "• List", BlockKind::Bullet),
-                    ("quote", "Quote", BlockKind::Quote),
-                ]
-                .into_iter()
-                .map(|(id, label, block)| {
-                    tool(
-                        id,
-                        label,
-                        kind == Some(block),
-                        true,
-                        cx.listener(move |b, _, w, cx| {
-                            b.edit_body(w, cx, |field, _, cx| {
-                                let next = if field.kind() == Some(block) {
-                                    BlockKind::Paragraph
-                                } else {
-                                    block
-                                };
-                                field.set_kind(next, cx);
-                            });
-                        }),
-                    )
-                }),
-            )
-            .child(tool(
-                "bold",
-                "Bold",
-                bold,
-                true,
-                cx.listener(|b, _, w, cx| {
-                    b.edit_body(w, cx, |field, _, cx| field.toggle(Mark::Bold, cx));
-                }),
-            ))
-            .child(tool(
-                "italic",
-                "Italic",
-                italic,
-                true,
-                cx.listener(|b, _, w, cx| {
-                    b.edit_body(w, cx, |field, _, cx| field.toggle(Mark::Italic, cx));
-                }),
-            ))
-            .child(tool(
-                "clear-format",
-                "Clear formatting",
-                false,
-                true,
-                cx.listener(|b, _, w, cx| {
-                    b.edit_body(w, cx, |field, _, cx| field.clear_formatting(cx));
-                }),
-            ))
-            .child(tool(
-                "undo",
-                "Undo",
-                false,
-                can_undo,
-                cx.listener(|b, _, w, cx| {
-                    b.edit_body(w, cx, |field, w, cx| field.restore(false, w, cx));
-                }),
-            ))
-            .child(tool(
-                "redo",
-                "Redo",
-                false,
-                can_redo,
-                cx.listener(|b, _, w, cx| {
-                    b.edit_body(w, cx, |field, w, cx| field.restore(true, w, cx));
-                }),
-            ));
-        root.child(saved_posts).child(
-            panel()
+                .p_3()
+                .border_1()
+                .border_color(rgb(EDGE))
+                .rounded_md()
                 .flex()
                 .flex_col()
-                .gap_3()
-                .key_context("CrabTimeDashboard")
-                .on_action(cx.listener(|board, _: &SaveDraft, _, cx| board.write_blog(false, cx)))
+                .gap_2()
+                .child(label(name))
+                .child(input.clone())
                 .child(
                     div()
                         .flex()
-                        .justify_between()
-                        .items_center()
                         .flex_wrap()
                         .gap_2()
-                        .child(div().text_sm().text_color(rgb(0xa9bbcc)).child(status))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .gap_2()
-                                .child(button(
-                                    "save-draft",
-                                    "Save draft",
-                                    enabled && (dirty || selected.is_none()),
-                                    cx.listener(|board, _, _, cx| board.write_blog(false, cx)),
-                                ))
-                                .child(button(
-                                    "publish-post",
-                                    "Publish",
-                                    enabled,
-                                    cx.listener(|board, _, _, cx| board.write_blog(true, cx)),
-                                ))
-                                .child(button(
-                                    "discard",
-                                    "Discard edits",
-                                    dirty && editor.pending.is_none(),
-                                    cx.listener(|board, _, w, cx| board.discard_blog_edits(w, cx)),
-                                )),
-                        ),
+                        .child(action(
+                            "inspector-apply",
+                            "Apply",
+                            true,
+                            true,
+                            cx.listener(|b, _, w, cx| b.commit_inspector(false, w, cx)),
+                        ))
+                        .when(link, |el| {
+                            el.child(button(
+                                "unlink",
+                                "Remove link",
+                                true,
+                                cx.listener(|b, _, w, cx| b.commit_inspector(true, w, cx)),
+                            ))
+                        })
+                        .child(button(
+                            "inspector-cancel",
+                            "Cancel",
+                            true,
+                            cx.listener(|b, _, w, cx| {
+                                if let Some(e) = &mut b.editor {
+                                    e.inspector = None;
+                                    w.focus(&e.body.read(cx).focus.clone(), cx);
+                                }
+                                cx.notify();
+                            }),
+                        )),
                 )
-                .child(
-                    div()
-                        .text_2xl()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(editor.title.clone()),
-                )
-                .child(toolbar)
-                .child(editor.body.clone())
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(rgb(0xa9bbcc))
-                        .child("Ctrl+B / Ctrl+I format text · Ctrl+S saves a private draft"),
-                )
-                .when_some(issue, |el, issue| {
-                    el.child(div().text_sm().text_color(rgb(0xffd190)).child(issue))
-                })
-                .when(!editor.notice.is_empty(), |el| {
-                    el.child(
-                        div()
-                            .text_sm()
-                            .text_color(rgb(0x91dcca))
-                            .child(editor.notice.clone()),
-                    )
-                }),
-        )
-    }
-}
-
-fn tool(
-    id: &'static str,
-    label: &'static str,
-    active: bool,
-    enabled: bool,
-    click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> impl IntoElement {
-    div()
-        .id(id)
-        .px_2()
-        .py_1()
-        .rounded_md()
-        .border_1()
-        .border_color(rgb(if active { 0x54c3ad } else { 0x3c4e61 }))
-        .bg(rgb(if active { 0x1f625a } else { 0x182432 }))
-        .text_color(rgb(if enabled { 0xeaf1f8 } else { 0x8391a1 }))
-        .text_sm()
-        .when(enabled, |el| {
-            el.cursor_pointer()
-                .hover(|style| style.bg(rgb(if active { 0x277b70 } else { 0x2c4054 })))
-                .on_click(click)
-        })
-        .child(label)
-}
-
-#[derive(Default)]
-pub(super) struct Reader {
-    articles: Vec<(PublishedPost, Option<Entity<Field>>)>,
-}
-
-impl Reader {
-    pub fn sync(&mut self, posts: &[PublishedPost], cx: &mut Context<Board>) {
-        let mut previous: std::collections::HashMap<_, _> = self
-            .articles
-            .drain(..)
-            .map(|article| (article.0.id, article))
-            .collect();
-        for post in posts {
-            if let Some(article) = previous.remove(&post.id).filter(|(row, _)| row == post) {
-                // Keep the selection through unrelated subscription updates.
-                self.articles.push(article);
-                continue;
-            }
-            let view = Document::decode(&post.document)
-                .ok()
-                .map(|doc| cx.new(|cx| Field::article(&post.title, &doc, cx)));
-            self.articles.push((post.clone(), view));
-        }
-    }
-
-    pub fn render(&self) -> impl IntoElement {
-        div()
-            .flex()
-            .flex_col()
-            .gap_5()
+        });
+        let editor_panel = panel()
+            .flex_1().min_w(px(0.)).w_full()
+            .flex().flex_col().gap_3()
+            .key_context("CrabTimeDashboard")
+            .on_action(cx.listener(|board, _: &SaveDraft, _, cx| board.write_blog(false, cx)))
+            .on_action(cx.listener(|board, _: &FindInDraft, w, cx| board.focus_find(w, cx)))
+            .on_action(cx.listener(|board, _: &OpenInsertBlocks, w, cx| {
+                board.toggle_ribbon(PanelKind::Insert, w, cx)
+            }))
+            .on_action(cx.listener(|board, _: &CloseMenu, w, cx| {
+                if !board.close_ribbon(w, cx) {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|board, _: &FindNext, w, cx| board.find_step(false, w, cx)))
+            .on_action(cx.listener(|board, _: &FindPrevious, w, cx| board.find_step(true, w, cx)))
             .child(
-                panel()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
+                div().flex().justify_between().items_center().flex_wrap().gap_2()
+                    .child(div().flex().flex_col().gap_1()
+                        .child(label(status.to_uppercase()))
+                        .when(selected.is_some() || on_site, |el| el.child(div().text_xs().text_color(rgb(MUTED))
+                            .child(if self.client.as_ref().is_some_and(|client| client.collaboration_available()) {
+                                "Live private draft · publish separately"
+                            } else {
+                                "Live draft needs the updated journal module"
+                            }))))
                     .child(
-                        div()
-                            .text_sm()
-                            .text_color(rgb(0x91dcca))
-                            .child("CRABTIME JOURNAL"),
-                    )
-                    .child(
-                        div()
-                            .text_3xl()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("Fresh from the tidepool"),
-                    )
-                    .child(
-                        div()
-                            .text_color(rgb(0xa9bbcc))
-                            .child("Published posts appear here as soon as they go live."),
+                        div().flex().flex_wrap().gap_2()
+                            .child(button(
+                                "save-draft", "Save private draft",
+                                enabled && (dirty || (!on_site && selected.is_none())),
+                                cx.listener(|board, _, _, cx| board.write_blog(false, cx)),
+                            ))
+                            .child(button(
+                                "preview-post", if previewing { "Back to editing" } else { "Preview" },
+                                editor.pending.is_none(),
+                                cx.listener(|board, _, window, cx| board.preview_blog(window, cx)),
+                            ))
+                            .when(previewing, |el| el.child(action(
+                                "publish-post", "Publish now ↗", true, enabled && publishable,
+                                cx.listener(|board, _, _, cx| board.write_blog(true, cx)),
+                            )))
+                            .child(button(
+                                "discard", if stale && !dirty { "Reload saved" } else { "Discard edits" },
+                                (dirty || stale) && editor.pending.is_none(),
+                                cx.listener(|board, _, w, cx| board.discard_blog_edits(w, cx)),
+                            ))
+                            .when(on_site, |el| {
+                                let id = editor.id;
+                                el.child(button("view-published", "View live", true,
+                                    cx.listener(move |board, _, _, cx| board.navigate(Route::Article(id), cx))))
+                            }),
                     ),
             )
-            .when(self.articles.is_empty(), |el| {
-                el.child(panel().child("No posts have been published yet."))
+            .when_some(selected.filter(|_| self.live), |el, row| {
+                el.child(self.render_presence(editor.id, row.revision, cx))
             })
-            .children(self.articles.iter().map(|(post, article)| {
-                panel()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(rgb(0x91dcca))
-                            .child("PUBLISHED POST"),
-                    )
-                    .child(match article {
-                        Some(article) => article.clone().into_any_element(),
-                        None => div()
-                            .child(post.title.clone())
-                            .child(div().child("This post uses an unsupported document format."))
-                            .into_any_element(),
+            .when_some(conflict.filter(|_| dirty && !previewing), |el, conflict| {
+                let revision = selected.unwrap().revision;
+                el.child(div().p_3().border_1().border_color(rgb(EDGE)).rounded_md()
+                    .flex().flex_col().gap_2()
+                    .child(label("REVIEW OVERLAPPING EDITS"))
+                    .child(conflict.explanation())
+                    .when_some(conflict.excerpts(), |el, (mine, saved)| {
+                        el.child(div().text_sm().child(format!("Yours: {mine}")))
+                            .child(div().text_sm().child(format!("Saved: {saved}")))
                     })
-            }))
+                    .child(div().text_sm().text_color(rgb(MUTED))
+                        .child("Choose one version for all overlaps. Studio keeps edits it can match. If block order can’t be matched, it uses the chosen version’s entire body. Nothing is published."))
+                    .child(div().flex().flex_wrap().gap_2()
+                        .child(button("resolve-mine", "Keep my version", self.live,
+                            cx.listener(move |b, _, _, cx| b.resolve_draft(revision, merge::Prefer::Mine, cx))))
+                        .child(button("resolve-saved", "Use saved version", self.live,
+                            cx.listener(move |b, _, _, cx| b.resolve_draft(revision, merge::Prefer::Saved, cx))))))
+            })
+            .when(!previewing, |el| el
+                .child(div().child(label("POST TITLE"))
+                    .child(div().mt_1().text_2xl().font_weight(FontWeight::SEMIBOLD).child(editor.title.clone())))
+                .child(Self::render_editor_tools(editor, window, cx))
+                .when_some(editor.picture_issue, |el, issue| el.child(div().text_sm().text_color(rgb(PEACH)).child(issue)))
+                .when_some(inspector, |el, inspector| el.child(inspector))
+                .when_some(self.render_find(editor, cx), |el, find| el.child(find))
+                .when_some(headings, |el, headings| el.child(Self::render_outline(headings, cx)))
+                .child(crate::after_dark::article_type().child(editor.body.clone()))
+                .child(div().text_sm().text_color(rgb(MUTED))
+                    .child("Ctrl+B / I / U format text · Ctrl+F finds text · Ctrl+S saves a private draft")))
+            .when_some(editor.preview.clone(), |el, preview| el.child(
+                div().flex().flex_col().gap_3()
+                    .child(label("READER PREVIEW  /  NOT PUBLIC"))
+                    .child(if publishable {
+                        "Check this version before publishing. Saving privately leaves the public version unchanged."
+                    } else {
+                        "Add a title and some content before publishing."
+                    })
+                    .child(crate::after_dark::article_type().child(preview))))
+            .child(div().text_xs().text_color(rgb(MUTED)).child(format!(
+                "{words} {}  /  {} {}  /  {} min read",
+                if words == 1 { "word" } else { "words" },
+                form.document.blocks.len(),
+                if form.document.blocks.len() == 1 { "block" } else { "blocks" },
+                words.div_ceil(220),
+            )))
+            .when_some(issue, |el, issue| el.child(div().text_sm().text_color(rgb(PEACH)).child(issue)))
+            .when(!editor.notice.is_empty(), |el| {
+                el.child(div().text_sm().text_color(rgb(MINT)).child(editor.notice.clone()))
+            });
+        root.child(editor_panel)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::next_match;
+
+    #[test]
+    fn find_navigation_wraps_and_visits_adjacent_matches() {
+        let ranges = [2..5, 5..8, 12..15];
+        assert_eq!(next_match(&ranges, 2..5, false), Some(1));
+        assert_eq!(next_match(&ranges, 5..8, true), Some(0));
+        assert_eq!(next_match(&ranges, 12..15, false), Some(0));
+        assert_eq!(next_match(&ranges, 2..5, true), Some(2));
+        assert_eq!(next_match(&[], 0..0, false), None);
     }
 }

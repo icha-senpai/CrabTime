@@ -1,18 +1,69 @@
+mod after_dark;
 mod blog;
+mod cards;
+mod site;
+pub mod updates;
 
-use blog::{Editor, Reader, SendNote, TextField};
+use blog::{Editor, SendNote, TextField};
 use crabtime_domain::MAX_NOTE_CHARS;
-use crabtime_stdb_client::{Client, DATABASE, Event, HOST, Rows, Update, VISIBLE_NOTES};
+use crabtime_stdb_client::{Client, DATABASE, Event, HOST, Peer, Rows, Update, VISIBLE_NOTES};
 use gpui::{
-    App, Bounds, ClickEvent, Context, Entity, SharedString, Task, TitlebarOptions, Window,
-    WindowBounds, WindowOptions, div, prelude::*, px, rgb, size, svg,
+    App, Bounds, ClickEvent, Context, Entity, ScrollHandle, SharedString, Task, TitlebarOptions,
+    Window, WindowBounds, WindowOptions, div, point, prelude::*, px, rgb, size, svg,
 };
-use std::{future::Future, rc::Rc};
+use site::Reader;
+use std::{future::Future, path::PathBuf, rc::Rc, time::Duration};
 
 const CRAB_MARK: &[u8] = include_bytes!("../../../assets/crab.svg");
-const CRAB_RED: u32 = 0xf04b4b;
 
 pub type AdminReady = Box<dyn FnOnce(&App)>;
+pub type PicturePicker = fn(u32, &mut App) -> Task<Result<Option<Vec<u8>>, &'static str>>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Route {
+    Home,
+    Archive,
+    Article(u128),
+    Studio,
+    StudioLibrary,
+    Lab,
+}
+
+impl Route {
+    pub fn from_fragment(fragment: &str) -> Self {
+        match fragment {
+            "#/archive" => Self::Archive,
+            "#/studio" => Self::Studio,
+            "#/studio/library" => Self::StudioLibrary,
+            "#/lab" => Self::Lab,
+            article => article
+                .strip_prefix("#/article/")
+                .and_then(|id| u128::from_str_radix(id, 16).ok())
+                .filter(|id| *id != 0)
+                .map_or(Self::Home, Self::Article),
+        }
+    }
+
+    pub fn fragment(self) -> String {
+        match self {
+            Self::Home => "#/".into(),
+            Self::Archive => "#/archive".into(),
+            Self::Article(id) => format!("#/article/{id:032x}"),
+            Self::Studio => "#/studio".into(),
+            Self::StudioLibrary => "#/studio/library".into(),
+            Self::Lab => "#/lab".into(),
+        }
+    }
+}
+
+pub type RouteListener = Box<dyn Fn(Route)>;
+
+pub struct Navigation {
+    pub initial: Route,
+    pub push: fn(Route),
+    pub listen: fn(RouteListener),
+    pub link: fn(Route) -> Option<String>,
+}
 
 pub struct Options {
     pub session_name: &'static str,
@@ -20,6 +71,10 @@ pub struct Options {
     /// Runs only after the database subscription confirms the caller is an admin.
     pub admin_ready: Option<AdminReady>,
     pub trace: Option<fn(&str)>,
+    pub navigation: Option<Navigation>,
+    pub updates: Option<updates::UpdateBackend>,
+    pub diagnostics_folder: Option<PathBuf>,
+    pub picture_picker: Option<PicturePicker>,
 }
 
 pub fn open(
@@ -28,8 +83,12 @@ pub fn open(
     options: Options,
 ) {
     blog::bind_keys(cx);
-    let bounds = Bounds::centered(None, size(px(880.), px(800.)), cx);
-    cx.open_window(
+    let listen = options
+        .navigation
+        .as_ref()
+        .map(|navigation| navigation.listen);
+    let bounds = Bounds::centered(None, size(px(1080.), px(800.)), cx);
+    let result = cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(TitlebarOptions {
@@ -40,33 +99,51 @@ pub fn open(
             ..Default::default()
         },
         |_, cx| cx.new(|cx| Board::new(connecting, options, cx)),
-    )
+    );
+    cx.spawn(async move |cx| -> gpui::Result<()> {
+        let handle = result.await?;
+        if let Some(listen) = listen {
+            let app = cx.clone();
+            listen(Box::new(move |route| {
+                let _ = handle.update(&mut app.clone(), |board, _, cx| board.show(route, cx));
+            }));
+        }
+        Ok(())
+    })
     .detach_and_log_err(cx);
     cx.activate(true);
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Page {
-    Blog,
-    Dashboard,
-    Lab,
 }
 
 struct Board {
     client: Option<Rc<Client>>,
     rows: Option<Rows>,
     draft: Entity<TextField>,
+    search: Entity<TextField>,
+    library_search: Entity<TextField>,
+    scroll: ScrollHandle,
     status: &'static str,
     identity: String,
     session: &'static str,
     live: bool,
     notice: String,
-    page: Option<Page>,
+    route: Option<Route>,
+    navigation: Option<Navigation>,
     editor: Option<Editor>,
+    opening_draft: Option<u128>,
+    focus_opened_draft: bool,
     reader: Reader,
     admin_ready: Option<AdminReady>,
     trace: Option<fn(&str)>,
     _driver: Task<()>,
+    update_panel: Option<Entity<updates::UpdatePanel>>,
+    diagnostics_folder: Option<PathBuf>,
+    picture_picker: Option<PicturePicker>,
+    presence_task: Option<Task<()>>,
+    peer_cursors: Vec<Peer>,
+    cursor_sent: Option<(u128, u64, usize)>,
+    editor_name: String,
+    name_editor: Option<Entity<TextField>>,
+    name_sent: bool,
 }
 
 impl Board {
@@ -80,8 +157,29 @@ impl Board {
             save_token,
             admin_ready,
             trace,
+            navigation,
+            updates,
+            diagnostics_folder,
+            picture_picker,
         } = options;
 
+        let update_panel = updates.map(|backend| {
+            let board = cx.entity().downgrade();
+            updates::in_app(
+                backend,
+                Rc::new(move |app| {
+                    board.upgrade().is_some_and(|board| {
+                        let board = board.read(app);
+                        board.draft.read(app).text().is_empty()
+                            && board
+                                .editor
+                                .as_ref()
+                                .is_none_or(|editor| editor.can_restart(app))
+                    })
+                }),
+                cx,
+            )
+        });
         let driver = cx.spawn(async move |view, cx| {
             let client = match connecting.await {
                 Ok(client) => Rc::new(client),
@@ -106,7 +204,6 @@ impl Board {
                 if view
                     .update(cx, |board, cx| {
                         board.apply(update, save_token, cx);
-                        cx.notify();
                     })
                     .is_err()
                     || ended
@@ -118,26 +215,70 @@ impl Board {
 
         let draft = cx.new(TextField::note);
         cx.observe(&draft, |_, _, cx| cx.notify()).detach();
+        let search = cx.new(|cx| TextField::search("Search titles and article text…", cx));
+        cx.observe(&search, |_, _, cx| cx.notify()).detach();
+        let library_search = cx.new(|cx| TextField::search("Find a post…", cx));
+        cx.observe(&library_search, |_, _, cx| cx.notify()).detach();
         Self {
             session: session_name,
             trace,
             _driver: driver,
+            update_panel,
+            diagnostics_folder,
+            picture_picker,
+            presence_task: None,
+            peer_cursors: Vec::new(),
+            cursor_sent: None,
+            editor_name: if cfg!(target_arch = "wasm32") {
+                "Browser editor"
+            } else {
+                "Desktop editor"
+            }
+            .into(),
+            name_editor: None,
+            name_sent: false,
             client: None,
             rows: None,
             draft,
+            search,
+            library_search,
+            scroll: ScrollHandle::new(),
             reader: Reader::default(),
             status: "Connecting",
             identity: String::new(),
             live: false,
             notice: String::new(),
-            page: None,
+            route: navigation.as_ref().map(|navigation| navigation.initial),
+            navigation,
             editor: None,
+            opening_draft: None,
+            focus_opened_draft: false,
             admin_ready,
+        }
+    }
+
+    fn show(&mut self, route: Route, cx: &mut Context<Self>) {
+        if self.route != Some(route) {
+            self.route = Some(route);
+            self.scroll.set_offset(point(px(0.), px(0.)));
+            cx.notify();
+        }
+    }
+
+    fn navigate(&mut self, route: Route, cx: &mut Context<Self>) {
+        self.show(route, cx);
+        if let Some(navigation) = &self.navigation {
+            (navigation.push)(route);
         }
     }
 
     fn set_status(&mut self, status: &'static str) {
         self.live = status == "Live";
+        if !self.live {
+            self.cursor_sent = None;
+            self.peer_cursors.clear();
+            self.name_sent = false;
+        }
         self.status = status;
         if let Some(trace) = self.trace {
             trace(&format!("status={status}"));
@@ -150,6 +291,7 @@ impl Board {
         save_token: Option<fn(&str) -> bool>,
         cx: &mut Context<Self>,
     ) {
+        let redraw = update.rows.is_some() || update.cursors.is_some() || !update.events.is_empty();
         for event in update.events {
             match event {
                 Event::Authenticated {
@@ -229,17 +371,40 @@ impl Board {
                 {
                     admin_ready(cx);
                 }
-                if self.editor.is_none() {
-                    self.editor = Some(Editor::new(cx));
+                if self.presence_task.is_none() {
+                    let clock = cx.background_executor().clone();
+                    self.presence_task = Some(cx.spawn(async move |view, cx| {
+                        loop {
+                            clock.timer(Duration::from_millis(64)).await;
+                            if view
+                                .update(cx, |board, cx| board.sync_draft(true, cx))
+                                .is_err()
+                            {
+                                break;
+                            }
+                        }
+                    }));
                 }
             } else {
-                self.editor = None;
-                if self.page == Some(Page::Dashboard) {
-                    self.page = Some(Page::Blog);
+                if let Some(client) = &self.client {
+                    client.watch_draft(None);
                 }
+                self.editor = None;
+                self.opening_draft = None;
+                self.presence_task = None;
+                self.peer_cursors.clear();
+                self.cursor_sent = None;
             }
             self.reader.sync(&rows.published, cx);
             self.rows = Some(rows);
+            self.finish_opening_draft(cx);
+        }
+        if let Some(cursors) = update.cursors {
+            self.peer_cursors = cursors;
+        }
+        self.sync_draft(false, cx);
+        if redraw {
+            cx.notify();
         }
     }
 
@@ -255,8 +420,7 @@ impl Board {
         match result {
             Ok(()) => {
                 if note {
-                    self.draft
-                        .update(cx, |draft, cx| draft.clear_note(window, cx));
+                    self.draft.update(cx, |draft, cx| draft.clear(window, cx));
                 }
                 self.notice = "Waiting for server…".into();
             }
@@ -272,143 +436,171 @@ fn button(
     enabled: bool,
     click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
-    div()
-        .id(id)
-        .flex_none()
-        .px_4()
-        .py_2()
-        .rounded_md()
-        .text_sm()
-        .text_color(rgb(0xf8fafc))
-        .bg(rgb(if enabled { 0x1f625a } else { 0x343d4a }))
-        .when(enabled, |el| {
-            el.cursor_pointer()
-                .hover(|style| style.bg(rgb(0x277b70)))
-                .on_click(click)
-        })
-        .child(label.into())
+    after_dark::action(id, label, false, enabled, click)
 }
 
 fn panel() -> gpui::Div {
-    div()
-        .rounded_lg()
-        .border_1()
-        .border_color(rgb(0x344353))
-        .bg(rgb(0x1b2634))
-        .p_4()
+    after_dark::panel()
 }
 
 impl Render for Board {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        use after_dark::{EDGE, MINT, MUTED, NIGHT, PINK, TEXT, action, label};
         let admin = self.rows.as_ref().is_some_and(|r| r.blog_admin);
-        let page = self
-            .page
-            .unwrap_or(if admin { Page::Dashboard } else { Page::Blog });
-        div()
+        let route = self
+            .route
+            .unwrap_or(if admin { Route::Studio } else { Route::Home });
+        if route == Route::Studio && std::mem::take(&mut self.focus_opened_draft) {
+            self.focus_draft_title(window, cx);
+        }
+        let compact = window.viewport_size().width < px(700.);
+        let nav = |id, text, target, current| {
+            action(
+                id,
+                text,
+                current,
+                true,
+                cx.listener(move |board, _, _, cx| board.navigate(target, cx)),
+            )
+        };
+        let page = div()
             .id("crabtime")
             .size_full()
             .overflow_y_scroll()
-            .bg(rgb(0x111926))
-            .text_color(rgb(0xeaf1f8))
-            .p_5()
+            .track_scroll(&self.scroll)
+            .bg(rgb(NIGHT))
+            .text_color(rgb(TEXT))
+            .p(px(if compact { 12. } else { 24. }))
             .child(
                 div()
                     .mx_auto()
-                    .max_w(px(820.))
+                    .max_w(px(1180.))
                     .flex()
                     .flex_col()
                     .gap_4()
                     .child(
                         div()
+                            .pb_3()
+                            .border_b_1()
+                            .border_color(rgb(EDGE))
                             .flex()
+                            .flex_wrap()
                             .items_center()
                             .justify_between()
-                            .gap_2()
+                            .gap_3()
                             .child(
                                 div()
                                     .flex()
                                     .items_center()
                                     .gap_2()
-                                    .text_2xl()
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .child(
                                         svg()
                                             .data(CRAB_MARK)
                                             .flex_none()
-                                            .size(px(28.))
-                                            .text_color(rgb(CRAB_RED)),
+                                            .size(px(30.))
+                                            .text_color(rgb(PINK)),
                                     )
-                                    .child("CrabTime"),
+                                    .child(
+                                        div()
+                                            .child(
+                                                div()
+                                                    .text_xl()
+                                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                    .child("CRABTIME"),
+                                            )
+                                            .child(label("THE AFTER-HOURS JOURNAL")),
+                                    ),
                             )
                             .child(
                                 div()
-                                    .rounded_md()
-                                    .px_3()
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(nav(
+                                        "nav-home",
+                                        "Home",
+                                        Route::Home,
+                                        route == Route::Home,
+                                    ))
+                                    .child(nav(
+                                        "nav-archive",
+                                        "Archive",
+                                        Route::Archive,
+                                        matches!(route, Route::Archive | Route::Article(_)),
+                                    ))
+                                    .when(admin, |el| {
+                                        el.child(nav(
+                                            "nav-studio",
+                                            "Studio",
+                                            Route::Studio,
+                                            matches!(route, Route::Studio | Route::StudioLibrary),
+                                        ))
+                                    })
+                                    .child(nav("nav-lab", "Lab", Route::Lab, route == Route::Lab)),
+                            )
+                            .child(
+                                div()
+                                    .px_2()
                                     .py_1()
-                                    .text_sm()
-                                    .bg(rgb(if self.live { 0x1f625a } else { 0x3f4253 }))
+                                    .text_xs()
+                                    .border_1()
+                                    .border_color(rgb(EDGE))
+                                    .text_color(rgb(if self.live { MINT } else { MUTED }))
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(
+                                        div().size(px(5.)).rounded_full().bg(rgb(if self.live {
+                                            MINT
+                                        } else {
+                                            MUTED
+                                        })),
+                                    )
                                     .child(self.status),
                             ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .gap_2()
-                            .child(button(
-                                "nav-blog",
-                                "Read blog",
-                                page != Page::Blog,
-                                cx.listener(|board, _, _, cx| {
-                                    board.page = Some(Page::Blog);
-                                    cx.notify();
-                                }),
-                            ))
-                            .when(admin, |el| {
-                                el.child(button(
-                                    "nav-dashboard",
-                                    "Dashboard",
-                                    page != Page::Dashboard,
-                                    cx.listener(|board, _, _, cx| {
-                                        board.page = Some(Page::Dashboard);
-                                        cx.notify();
-                                    }),
-                                ))
-                            })
-                            .child(button(
-                                "nav-lab",
-                                "Counter & notes",
-                                page != Page::Lab,
-                                cx.listener(|board, _, _, cx| {
-                                    board.page = Some(Page::Lab);
-                                    cx.notify();
-                                }),
-                            )),
-                    )
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(rgb(0xa9bbcc))
-                            .child(format!(
-                                "{} · {DATABASE} · {}",
-                                if admin { "Blog admin" } else { "Reader" },
-                                self.session
-                            ))
-                            .when(!self.identity.is_empty(), |el| {
-                                el.child(format!(" · {}", &self.identity[..12]))
-                            }),
                     )
                     .when(!self.live && !self.notice.is_empty(), |el| {
                         el.child(self.notice.clone())
                     })
-                    .child(match page {
-                        Page::Blog => self.reader.render().into_any_element(),
-                        Page::Dashboard if admin => {
+                    .child(match route {
+                        Route::Home => self.render_home(window, cx).into_any_element(),
+                        Route::Archive => self.render_archive(window, cx).into_any_element(),
+                        Route::Article(id) => self.render_article(id, cx).into_any_element(),
+                        Route::Studio if admin => {
                             self.render_dashboard(window, cx).into_any_element()
                         }
-                        _ => self.render_lab(cx).into_any_element(),
-                    }),
-            )
+                        Route::StudioLibrary if admin => {
+                            self.render_library(window, cx).into_any_element()
+                        }
+                        Route::Studio | Route::StudioLibrary => panel()
+                            .child("The writing studio requires a verified editor session.")
+                            .into_any_element(),
+                        Route::Lab => self.render_lab(cx).into_any_element(),
+                    })
+                    .child(
+                        div()
+                            .mt_2()
+                            .pt_3()
+                            .border_t_1()
+                            .border_color(rgb(EDGE))
+                            .flex()
+                            .flex_wrap()
+                            .justify_between()
+                            .gap_2()
+                            .child(label("CRABTIME  /  END OF SIGNAL"))
+                            .child(div().text_xs().text_color(rgb(MUTED)).child(format!(
+                                "{}  ·  {DATABASE}  ·  {}",
+                                updates::build_label(),
+                                if admin { "Editor" } else { "Reader" }
+                            ))),
+                    ),
+            );
+        div()
+            .relative()
+            .size_full()
+            .child(page)
+            .children(self.update_panel.clone())
     }
 }
 
@@ -422,7 +614,16 @@ impl Board {
             .map_or_else(|| "—".into(), |value| value.to_string());
         div().flex().flex_col().gap_4()
                     .child(div().text_sm().text_color(rgb(0xa9bbcc))
-                        .child(format!("Database endpoint: {HOST}")))
+                        .child(format!("Database endpoint: {HOST} · {}", self.session)))
+                    .when_some(self.diagnostics_folder.as_ref(), |el, folder| {
+                        let folder = folder.clone();
+                        el.child(panel().flex().items_center().justify_between().flex_wrap().gap_3()
+                            .child(div().child("Crash diagnostics").child(
+                                div().text_sm().text_color(rgb(0xa9bbcc))
+                                    .child("Local checkpoints only. Nothing is uploaded.")))
+                            .child(button("show-crash-logs", "Show diagnostic logs", true,
+                                move |_, _, cx| cx.reveal_path(&folder))))
+                    })
                     .child(panel().flex().justify_between().items_center()
                         .child(div().child("Shared counter").child(div().text_3xl().child(counter)))
                         .child(button("increment", "+1 Increment", self.live,
@@ -447,5 +648,26 @@ impl Board {
                                     .child(format!("#{} · {}", note.id, &note.author[..12])))
                                 .child(note.text.clone())
                         })))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn browser_routes_preserve_full_post_ids() {
+        for route in [
+            Route::Home,
+            Route::Archive,
+            Route::Article(u128::MAX),
+            Route::Studio,
+            Route::StudioLibrary,
+            Route::Lab,
+        ] {
+            assert_eq!(Route::from_fragment(&route.fragment()), route);
+        }
+        assert_eq!(Route::from_fragment("#/article/0"), Route::Home);
+        assert_eq!(Route::from_fragment("#/article/not-an-id"), Route::Home);
     }
 }

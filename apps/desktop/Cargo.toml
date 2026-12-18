@@ -9,3 +9,12 @@ crabtime-stdb-client.workspace = true
 crabtime-ui.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+base64 = "=0.22.1"
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "=0.11.3"
+tempfile = "=3.27.0"
+url = "=2.5.9"
+windows-sys = { version = "=0.61.2", features = ["Win32_Security_Cryptography", "Win32_Security_WinTrust", "Win32_Storage_Packaging_Appx", "Win32_System_Console", "Win32_System_SystemInformation", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }

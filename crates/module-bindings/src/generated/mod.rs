@@ -12,12 +12,27 @@ pub mod blog_access_type;
 pub mod blog_draft_type;
 pub mod counter_table;
 pub mod counter_type;
+pub mod draft_block_row_type;
+pub mod draft_block_versions_type;
+pub mod draft_cursor_type;
+pub mod draft_header_type;
+pub mod draft_patch_support_table;
+pub mod draft_patch_support_type;
+pub mod editor_cursors_table;
+pub mod editor_draft_blocks_table;
+pub mod editor_draft_headers_table;
 pub mod editor_drafts_table;
+pub mod editor_name_type;
+pub mod editor_names_table;
 pub mod increment_reducer;
 pub mod note_type;
 pub mod notes_table;
+pub mod patch_draft_reducer;
+pub mod prepare_draft_catalog_reducer;
 pub mod published_post_table;
 pub mod published_post_type;
+pub mod set_draft_cursor_reducer;
+pub mod set_editor_name_reducer;
 pub mod write_post_reducer;
 
 pub use add_note_reducer::add_note;
@@ -26,12 +41,27 @@ pub use blog_access_type::BlogAccess;
 pub use blog_draft_type::BlogDraft;
 pub use counter_table::*;
 pub use counter_type::Counter;
+pub use draft_block_row_type::DraftBlockRow;
+pub use draft_block_versions_type::DraftBlockVersions;
+pub use draft_cursor_type::DraftCursor;
+pub use draft_header_type::DraftHeader;
+pub use draft_patch_support_table::*;
+pub use draft_patch_support_type::DraftPatchSupport;
+pub use editor_cursors_table::*;
+pub use editor_draft_blocks_table::*;
+pub use editor_draft_headers_table::*;
 pub use editor_drafts_table::*;
+pub use editor_name_type::EditorName;
+pub use editor_names_table::*;
 pub use increment_reducer::increment;
 pub use note_type::Note;
 pub use notes_table::*;
+pub use patch_draft_reducer::patch_draft;
+pub use prepare_draft_catalog_reducer::prepare_draft_catalog;
 pub use published_post_table::*;
 pub use published_post_type::PublishedPost;
+pub use set_draft_cursor_reducer::set_draft_cursor;
+pub use set_editor_name_reducer::set_editor_name;
 pub use write_post_reducer::write_post;
 
 #[derive(Clone, PartialEq, Debug)]
@@ -46,6 +76,20 @@ pub enum Reducer {
         text: String,
     },
     Increment,
+    PatchDraft {
+        id: u128,
+        base_revision: u64,
+        changes: String,
+    },
+    PrepareDraftCatalog,
+    SetDraftCursor {
+        post_id: u128,
+        revision: u64,
+        caret: u64,
+    },
+    SetEditorName {
+        name: String,
+    },
     WritePost {
         id: u128,
         expected_revision: u64,
@@ -64,6 +108,10 @@ impl __sdk::Reducer for Reducer {
         match self {
             Reducer::AddNote { .. } => "add_note",
             Reducer::Increment => "increment",
+            Reducer::PatchDraft { .. } => "patch_draft",
+            Reducer::PrepareDraftCatalog => "prepare_draft_catalog",
+            Reducer::SetDraftCursor { .. } => "set_draft_cursor",
+            Reducer::SetEditorName { .. } => "set_editor_name",
             Reducer::WritePost { .. } => "write_post",
             _ => unreachable!(),
         }
@@ -75,6 +123,32 @@ impl __sdk::Reducer for Reducer {
                 __sats::bsatn::to_vec(&add_note_reducer::AddNoteArgs { text: text.clone() })
             }
             Reducer::Increment => __sats::bsatn::to_vec(&increment_reducer::IncrementArgs {}),
+            Reducer::PatchDraft {
+                id,
+                base_revision,
+                changes,
+            } => __sats::bsatn::to_vec(&patch_draft_reducer::PatchDraftArgs {
+                id: id.clone(),
+                base_revision: base_revision.clone(),
+                changes: changes.clone(),
+            }),
+            Reducer::PrepareDraftCatalog => {
+                __sats::bsatn::to_vec(&prepare_draft_catalog_reducer::PrepareDraftCatalogArgs {})
+            }
+            Reducer::SetDraftCursor {
+                post_id,
+                revision,
+                caret,
+            } => __sats::bsatn::to_vec(&set_draft_cursor_reducer::SetDraftCursorArgs {
+                post_id: post_id.clone(),
+                revision: revision.clone(),
+                caret: caret.clone(),
+            }),
+            Reducer::SetEditorName { name } => {
+                __sats::bsatn::to_vec(&set_editor_name_reducer::SetEditorNameArgs {
+                    name: name.clone(),
+                })
+            }
             Reducer::WritePost {
                 id,
                 expected_revision,
@@ -99,7 +173,12 @@ impl __sdk::Reducer for Reducer {
 pub struct DbUpdate {
     blog_access: __sdk::TableUpdate<BlogAccess>,
     counter: __sdk::TableUpdate<Counter>,
+    draft_patch_support: __sdk::TableUpdate<DraftPatchSupport>,
+    editor_cursors: __sdk::TableUpdate<DraftCursor>,
+    editor_draft_blocks: __sdk::TableUpdate<DraftBlockRow>,
+    editor_draft_headers: __sdk::TableUpdate<DraftHeader>,
     editor_drafts: __sdk::TableUpdate<BlogDraft>,
+    editor_names: __sdk::TableUpdate<EditorName>,
     notes: __sdk::TableUpdate<Note>,
     published_post: __sdk::TableUpdate<PublishedPost>,
 }
@@ -116,9 +195,24 @@ impl TryFrom<__ws::v2::TransactionUpdate> for DbUpdate {
                 "counter" => db_update
                     .counter
                     .append(counter_table::parse_table_update(table_update)?),
+                "draft_patch_support" => db_update
+                    .draft_patch_support
+                    .append(draft_patch_support_table::parse_table_update(table_update)?),
+                "editor_cursors" => db_update
+                    .editor_cursors
+                    .append(editor_cursors_table::parse_table_update(table_update)?),
+                "editor_draft_blocks" => db_update
+                    .editor_draft_blocks
+                    .append(editor_draft_blocks_table::parse_table_update(table_update)?),
+                "editor_draft_headers" => db_update.editor_draft_headers.append(
+                    editor_draft_headers_table::parse_table_update(table_update)?,
+                ),
                 "editor_drafts" => db_update
                     .editor_drafts
                     .append(editor_drafts_table::parse_table_update(table_update)?),
+                "editor_names" => db_update
+                    .editor_names
+                    .append(editor_names_table::parse_table_update(table_update)?),
                 "notes" => db_update
                     .notes
                     .append(notes_table::parse_table_update(table_update)?),
@@ -162,9 +256,24 @@ impl __sdk::DbUpdate for DbUpdate {
             .with_updates_by_pk(|row| &row.id);
         diff.blog_access =
             cache.apply_diff_to_table::<BlogAccess>("blog_access", &self.blog_access);
+        diff.draft_patch_support = cache.apply_diff_to_table::<DraftPatchSupport>(
+            "draft_patch_support",
+            &self.draft_patch_support,
+        );
+        diff.editor_cursors = cache
+            .apply_diff_to_table::<DraftCursor>("editor_cursors", &self.editor_cursors)
+            .with_updates_by_pk(|row| &row.connection);
+        diff.editor_draft_blocks = cache
+            .apply_diff_to_table::<DraftBlockRow>("editor_draft_blocks", &self.editor_draft_blocks);
+        diff.editor_draft_headers = cache
+            .apply_diff_to_table::<DraftHeader>("editor_draft_headers", &self.editor_draft_headers)
+            .with_updates_by_pk(|row| &row.id);
         diff.editor_drafts = cache
             .apply_diff_to_table::<BlogDraft>("editor_drafts", &self.editor_drafts)
             .with_updates_by_pk(|row| &row.id);
+        diff.editor_names = cache
+            .apply_diff_to_table::<EditorName>("editor_names", &self.editor_names)
+            .with_updates_by_pk(|row| &row.connection);
 
         diff
     }
@@ -178,8 +287,23 @@ impl __sdk::DbUpdate for DbUpdate {
                 "counter" => db_update
                     .counter
                     .append(__sdk::parse_row_list_as_inserts(table_rows.rows)?),
+                "draft_patch_support" => db_update
+                    .draft_patch_support
+                    .append(__sdk::parse_row_list_as_inserts(table_rows.rows)?),
+                "editor_cursors" => db_update
+                    .editor_cursors
+                    .append(__sdk::parse_row_list_as_inserts(table_rows.rows)?),
+                "editor_draft_blocks" => db_update
+                    .editor_draft_blocks
+                    .append(__sdk::parse_row_list_as_inserts(table_rows.rows)?),
+                "editor_draft_headers" => db_update
+                    .editor_draft_headers
+                    .append(__sdk::parse_row_list_as_inserts(table_rows.rows)?),
                 "editor_drafts" => db_update
                     .editor_drafts
+                    .append(__sdk::parse_row_list_as_inserts(table_rows.rows)?),
+                "editor_names" => db_update
+                    .editor_names
                     .append(__sdk::parse_row_list_as_inserts(table_rows.rows)?),
                 "notes" => db_update
                     .notes
@@ -206,8 +330,23 @@ impl __sdk::DbUpdate for DbUpdate {
                 "counter" => db_update
                     .counter
                     .append(__sdk::parse_row_list_as_deletes(table_rows.rows)?),
+                "draft_patch_support" => db_update
+                    .draft_patch_support
+                    .append(__sdk::parse_row_list_as_deletes(table_rows.rows)?),
+                "editor_cursors" => db_update
+                    .editor_cursors
+                    .append(__sdk::parse_row_list_as_deletes(table_rows.rows)?),
+                "editor_draft_blocks" => db_update
+                    .editor_draft_blocks
+                    .append(__sdk::parse_row_list_as_deletes(table_rows.rows)?),
+                "editor_draft_headers" => db_update
+                    .editor_draft_headers
+                    .append(__sdk::parse_row_list_as_deletes(table_rows.rows)?),
                 "editor_drafts" => db_update
                     .editor_drafts
+                    .append(__sdk::parse_row_list_as_deletes(table_rows.rows)?),
+                "editor_names" => db_update
+                    .editor_names
                     .append(__sdk::parse_row_list_as_deletes(table_rows.rows)?),
                 "notes" => db_update
                     .notes
@@ -232,7 +371,12 @@ impl __sdk::DbUpdate for DbUpdate {
 pub struct AppliedDiff<'r> {
     blog_access: __sdk::TableAppliedDiff<'r, BlogAccess>,
     counter: __sdk::TableAppliedDiff<'r, Counter>,
+    draft_patch_support: __sdk::TableAppliedDiff<'r, DraftPatchSupport>,
+    editor_cursors: __sdk::TableAppliedDiff<'r, DraftCursor>,
+    editor_draft_blocks: __sdk::TableAppliedDiff<'r, DraftBlockRow>,
+    editor_draft_headers: __sdk::TableAppliedDiff<'r, DraftHeader>,
     editor_drafts: __sdk::TableAppliedDiff<'r, BlogDraft>,
+    editor_names: __sdk::TableAppliedDiff<'r, EditorName>,
     notes: __sdk::TableAppliedDiff<'r, Note>,
     published_post: __sdk::TableAppliedDiff<'r, PublishedPost>,
     __unused: std::marker::PhantomData<&'r ()>,
@@ -250,9 +394,34 @@ impl<'r> __sdk::AppliedDiff<'r> for AppliedDiff<'r> {
     ) {
         callbacks.invoke_table_row_callbacks::<BlogAccess>("blog_access", &self.blog_access, event);
         callbacks.invoke_table_row_callbacks::<Counter>("counter", &self.counter, event);
+        callbacks.invoke_table_row_callbacks::<DraftPatchSupport>(
+            "draft_patch_support",
+            &self.draft_patch_support,
+            event,
+        );
+        callbacks.invoke_table_row_callbacks::<DraftCursor>(
+            "editor_cursors",
+            &self.editor_cursors,
+            event,
+        );
+        callbacks.invoke_table_row_callbacks::<DraftBlockRow>(
+            "editor_draft_blocks",
+            &self.editor_draft_blocks,
+            event,
+        );
+        callbacks.invoke_table_row_callbacks::<DraftHeader>(
+            "editor_draft_headers",
+            &self.editor_draft_headers,
+            event,
+        );
         callbacks.invoke_table_row_callbacks::<BlogDraft>(
             "editor_drafts",
             &self.editor_drafts,
+            event,
+        );
+        callbacks.invoke_table_row_callbacks::<EditorName>(
+            "editor_names",
+            &self.editor_names,
             event,
         );
         callbacks.invoke_table_row_callbacks::<Note>("notes", &self.notes, event);
@@ -520,19 +689,19 @@ impl __sdk::SubscriptionHandle for SubscriptionHandle {
 /// either a [`DbConnection`] or an [`EventContext`] and operate on either.
 pub trait RemoteDbContext:
     __sdk::DbContext<
-    DbView = RemoteTables,
-    Reducers = RemoteReducers,
-    SubscriptionBuilder = __sdk::SubscriptionBuilder<RemoteModule>,
->
+        DbView = RemoteTables,
+        Reducers = RemoteReducers,
+        SubscriptionBuilder = __sdk::SubscriptionBuilder<RemoteModule>,
+    >
 {
 }
 impl<
-        Ctx: __sdk::DbContext<
+    Ctx: __sdk::DbContext<
             DbView = RemoteTables,
             Reducers = RemoteReducers,
             SubscriptionBuilder = __sdk::SubscriptionBuilder<RemoteModule>,
         >,
-    > RemoteDbContext for Ctx
+> RemoteDbContext for Ctx
 {
 }
 
@@ -947,14 +1116,23 @@ impl __sdk::SpacetimeModule for RemoteModule {
     fn register_tables(client_cache: &mut __sdk::ClientCache<Self>) {
         blog_access_table::register_table(client_cache);
         counter_table::register_table(client_cache);
+        draft_patch_support_table::register_table(client_cache);
+        editor_cursors_table::register_table(client_cache);
+        editor_draft_blocks_table::register_table(client_cache);
+        editor_draft_headers_table::register_table(client_cache);
         editor_drafts_table::register_table(client_cache);
+        editor_names_table::register_table(client_cache);
         notes_table::register_table(client_cache);
         published_post_table::register_table(client_cache);
     }
     const ALL_TABLE_NAMES: &'static [&'static str] = &[
         "blog_access",
         "counter",
+        "draft_patch_support",
+        "editor_cursors",
+        "editor_draft_headers",
         "editor_drafts",
+        "editor_names",
         "notes",
         "published_post",
     ];
