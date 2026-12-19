@@ -7,6 +7,7 @@ publish.workspace = true
 [dependencies]
 crabtime-domain.workspace = true
 crabtime-stdb-client.workspace = true
+crabtime-studio.workspace = true
 gpui.workspace = true
 serde.workspace = true
 serde_json.workspace = true

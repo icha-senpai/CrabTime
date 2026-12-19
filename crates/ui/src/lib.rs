@@ -1,6 +1,7 @@
 mod after_dark;
 mod blog;
 mod cards;
+mod lab;
 mod site;
 pub mod updates;
 
@@ -83,6 +84,7 @@ pub fn open(
     options: Options,
 ) {
     blog::bind_keys(cx);
+    lab::bind_keys(cx);
     let listen = options
         .navigation
         .as_ref()
@@ -120,6 +122,8 @@ struct Board {
     draft: Entity<TextField>,
     search: Entity<TextField>,
     library_search: Entity<TextField>,
+    lab_label: Entity<TextField>,
+    shared_text: Entity<TextField>,
     scroll: ScrollHandle,
     status: &'static str,
     identity: String,
@@ -144,6 +148,7 @@ struct Board {
     editor_name: String,
     name_editor: Option<Entity<TextField>>,
     name_sent: bool,
+    dynamic_lab: lab::DynamicLab,
 }
 
 impl Board {
@@ -219,6 +224,10 @@ impl Board {
         cx.observe(&search, |_, _, cx| cx.notify()).detach();
         let library_search = cx.new(|cx| TextField::search("Find a post…", cx));
         cx.observe(&library_search, |_, _, cx| cx.notify()).detach();
+        let lab_label = cx.new(|cx| TextField::search("Enter a title or label…", cx));
+        cx.observe(&lab_label, |_, _, cx| cx.notify()).detach();
+        let shared_text = cx.new(|cx| TextField::search("Enter text…", cx));
+        cx.observe(&shared_text, |_, _, cx| cx.notify()).detach();
         Self {
             session: session_name,
             trace,
@@ -237,11 +246,14 @@ impl Board {
             .into(),
             name_editor: None,
             name_sent: false,
+            dynamic_lab: lab::DynamicLab::default(),
             client: None,
             rows: None,
             draft,
             search,
             library_search,
+            lab_label,
+            shared_text,
             scroll: ScrollHandle::new(),
             reader: Reader::default(),
             status: "Connecting",
@@ -291,7 +303,12 @@ impl Board {
         save_token: Option<fn(&str) -> bool>,
         cx: &mut Context<Self>,
     ) {
-        let redraw = update.rows.is_some() || update.cursors.is_some() || !update.events.is_empty();
+        let redraw = update.rows.is_some()
+            || update.cursors.is_some()
+            || update.lab.is_some()
+            || update.workbench.is_some()
+            || update.shared.is_some()
+            || !update.events.is_empty();
         for event in update.events {
             match event {
                 Event::Authenticated {
@@ -320,6 +337,7 @@ impl Board {
                 Event::Live => self.set_status("Live"),
                 Event::Retrying { attempt } => {
                     self.set_status("Reconnecting");
+                    self.dynamic_lab.connection_lost();
                     // Do not overwrite an unknown write result with retry messages.
                     if let Some(trace) = self.trace {
                         trace(&format!("retry={attempt}"));
@@ -328,6 +346,7 @@ impl Board {
                 Event::Offline(message) => {
                     self.notice = message;
                     self.set_status("Offline");
+                    self.dynamic_lab.connection_lost();
                 }
                 Event::WriteFinished(Ok(ms)) => {
                     self.notice = format!("Last write confirmed in {ms:.1} ms");
@@ -347,6 +366,12 @@ impl Board {
                     if let Some(editor) = &mut self.editor {
                         editor.finish(result);
                     }
+                }
+                Event::LabWriteFinished { attempt, result } => {
+                    self.dynamic_lab.finished(attempt, result);
+                }
+                Event::SharedWriteFinished { attempt, result } => {
+                    self.dynamic_lab.shared.finished(attempt, result);
                 }
             }
         }
@@ -402,6 +427,15 @@ impl Board {
         if let Some(cursors) = update.cursors {
             self.peer_cursors = cursors;
         }
+        if let Some(lab) = update.lab {
+            self.dynamic_lab.observe(lab);
+        }
+        if let Some(workbench) = update.workbench {
+            self.dynamic_lab.observe_workbench(workbench);
+        }
+        if let Some(shared) = update.shared {
+            self.dynamic_lab.shared.observe(shared);
+        }
         self.sync_draft(false, cx);
         if redraw {
             cx.notify();
@@ -452,6 +486,13 @@ impl Render for Board {
             .unwrap_or(if admin { Route::Studio } else { Route::Home });
         if route == Route::Studio && std::mem::take(&mut self.focus_opened_draft) {
             self.focus_draft_title(window, cx);
+        }
+        if route == Route::Lab {
+            return div()
+                .relative()
+                .size_full()
+                .child(self.render_lab_shell(window, cx))
+                .children(self.update_panel.clone());
         }
         let compact = window.viewport_size().width < px(700.);
         let nav = |id, text, target, current| {
@@ -576,7 +617,7 @@ impl Render for Board {
                         Route::Studio | Route::StudioLibrary => panel()
                             .child("The writing studio requires a verified editor session.")
                             .into_any_element(),
-                        Route::Lab => self.render_lab(cx).into_any_element(),
+                        Route::Lab => unreachable!("Lab uses a separate shell"),
                     })
                     .child(
                         div()
@@ -605,7 +646,7 @@ impl Render for Board {
 }
 
 impl Board {
-    fn render_lab(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_original_lab(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let n = self.rows.as_ref().map_or(0, |rows| rows.note_count);
         let counter = self
             .rows

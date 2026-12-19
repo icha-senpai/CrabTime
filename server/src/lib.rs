@@ -2,7 +2,17 @@ use crabtime_domain::{COUNTER_ID, note_text};
 use spacetimedb::{Identity, ReducerContext, Table, Timestamp, reducer, table};
 
 mod blog;
-pub use blog::BlogEnv;
+mod lab;
+mod shared_draft;
+mod workbench;
+
+#[spacetimedb::env]
+pub struct ModuleEnv {
+    pub CRABTIME_BLOG_ADMIN: Option<String>,
+    pub CRABTIME_BLOG_EDITORS: Option<String>,
+    pub CRABTIME_LAB_ADMIN: Option<String>,
+    pub CRABTIME_LAB_OPERATORS: Option<String>,
+}
 
 #[table(accessor = counter, public)]
 pub struct Counter {

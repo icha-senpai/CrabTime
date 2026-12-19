@@ -1,8 +1,5 @@
-mod buffer;
 mod collaboration;
 mod colors;
-mod field;
-mod flow;
 mod library;
 mod merge;
 mod toolbar;
@@ -16,10 +13,17 @@ use crabtime_domain::blog::{
     BlockKind, Document, DraftPatch, ImageAttachment, ImageSide, https_link, image_type,
 };
 use crabtime_stdb_client::{BlogWriteError, Draft, PublishedPost};
+use crabtime_studio::field;
 use field::{CloseMenu, Field, FindInDraft, FindNext, FindPrevious, OpenInsertBlocks, SaveDraft};
 use gpui::{ClickEvent, Context, Entity, FontWeight, Window, div, prelude::*, px, rgb};
 use std::{ops::Range, rc::Rc, sync::Arc};
 use toolbar::{PanelKind, Ribbon};
+
+mod buffer {
+    pub(super) use crabtime_studio::{
+        BlockEdit, BlockInsert, Buffer, ColorTarget, Mark, TextMap, document_chars,
+    };
+}
 
 pub(crate) use field::Field as TextField;
 pub(super) use field::{SendNote, bind_keys};

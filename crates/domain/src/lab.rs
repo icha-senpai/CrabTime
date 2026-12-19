@@ -1,0 +1,391 @@
+//! The Dynamic UI contract. Both the publishing reducer and the client
+//! validate the same description before using it.
+mod kit;
+pub use kit::*;
+pub mod shared;
+
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+
+pub const INSTANCE: u8 = 0;
+pub const SCHEMA_VERSION: u16 = 1;
+pub const KIT_VERSION: u16 = 2;
+pub const MAX_REVISION_BYTES: usize = 16 * 1024;
+const MAX_SCREENS: usize = 6;
+const MAX_SECTIONS: usize = 6;
+const MAX_NODES: usize = 64;
+const MAX_LABEL_CHARS: usize = 160;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Interface {
+    pub version: u16,
+    pub home: u16,
+    #[serde(default, skip_serializing_if = "Theme::is_default")]
+    pub theme: Theme,
+    pub screens: Vec<Screen>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Screen {
+    pub id: u16,
+    pub title: String,
+    pub sections: Vec<Section>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Section {
+    pub id: u16,
+    pub layout: Layout,
+    pub nodes: Vec<Node>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Layout {
+    Stack,
+    Row,
+    Split,
+    Grid,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Node {
+    pub id: u16,
+    pub component: Component,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Component {
+    Text {
+        label: String,
+    },
+    Counter {
+        label: String,
+    },
+    Button {
+        label: String,
+        action: Action,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tone: Option<Tone>,
+    },
+    Heading {
+        label: String,
+    },
+    Badge {
+        label: String,
+        tone: Tone,
+    },
+    Notice {
+        label: String,
+        tone: Tone,
+    },
+    Metric {
+        label: String,
+        metric: Metric,
+    },
+    Progress {
+        label: String,
+        source: DataSet,
+    },
+    Filter {
+        label: String,
+        source: DataSet,
+    },
+    Collection {
+        label: String,
+        source: DataSet,
+    },
+    Record {
+        label: String,
+        source: DataSet,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    content = "parameters",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
+pub enum Action {
+    Navigate { screen: u16 },
+    Increment,
+    Reset,
+    AssignIncident,
+    ApproveRequest,
+}
+
+impl Interface {
+    pub fn decode(body: &str) -> Result<Self, &'static str> {
+        if body.len() > MAX_REVISION_BYTES {
+            return Err("Interface exceeds the revision size limit");
+        }
+        let interface: Self = serde_json::from_str(body).map_err(|_| "Invalid interface format")?;
+        interface.validate()?;
+        Ok(interface)
+    }
+
+    pub fn encode(&self) -> Result<String, &'static str> {
+        self.validate()?;
+        let body = serde_json::to_string(self).map_err(|_| "Could not encode interface")?;
+        if body.len() > MAX_REVISION_BYTES {
+            return Err("Interface exceeds the revision size limit");
+        }
+        Ok(body)
+    }
+
+    pub fn screen_mut(&mut self, id: u16) -> Option<&mut Screen> {
+        self.screens.iter_mut().find(|screen| screen.id == id)
+    }
+
+    pub fn screen(&self, id: u16) -> Option<&Screen> {
+        self.screens.iter().find(|screen| screen.id == id)
+    }
+
+    pub fn action(&self, node_id: u16) -> Option<Action> {
+        self.screens
+            .iter()
+            .flat_map(|screen| &screen.sections)
+            .flat_map(|section| &section.nodes)
+            .find_map(|node| match node.component {
+                Component::Button { action, .. } if node.id == node_id => Some(action),
+                _ => None,
+            })
+    }
+
+    fn validate(&self) -> Result<(), &'static str> {
+        if !matches!(self.version, SCHEMA_VERSION | KIT_VERSION) {
+            return Err("Unsupported interface version");
+        }
+        if self.version == SCHEMA_VERSION && !self.theme.is_default() {
+            return Err("Themes require interface version 2");
+        }
+        if self.screens.is_empty() || self.screens.len() > MAX_SCREENS {
+            return Err("Invalid number of screens");
+        }
+        let mut screens = BTreeSet::new();
+        let mut node_ids = BTreeSet::new();
+        let mut destinations = BTreeSet::new();
+        for screen in &self.screens {
+            insert_id(&mut screens, screen.id)?;
+            validate_label(&screen.title)?;
+            if screen.sections.is_empty() || screen.sections.len() > MAX_SECTIONS {
+                return Err("Invalid number of sections");
+            }
+            let mut sections = BTreeSet::new();
+            for section in &screen.sections {
+                insert_id(&mut sections, section.id)?;
+                if self.version == SCHEMA_VERSION
+                    && matches!(section.layout, Layout::Split | Layout::Grid)
+                {
+                    return Err("This layout requires interface version 2");
+                }
+                if section.nodes.is_empty() {
+                    return Err("A section must contain a component");
+                }
+                for node in &section.nodes {
+                    insert_id(&mut node_ids, node.id)?;
+                    if node_ids.len() > MAX_NODES {
+                        return Err("Too many components");
+                    }
+                    if self.version == SCHEMA_VERSION && !node.component.is_legacy() {
+                        return Err("This component or action requires interface version 2");
+                    }
+                    if let Component::Button {
+                        action: Action::Navigate { screen },
+                        ..
+                    } = node.component
+                    {
+                        destinations.insert(screen);
+                    }
+                    validate_label(node.component.label())?;
+                }
+            }
+            if screen.missing_collection().is_some() {
+                return Err(
+                    "Filters, record details and record actions need a matching collection on the same screen",
+                );
+            }
+        }
+        if !screens.contains(&self.home) {
+            return Err("Home screen does not exist");
+        }
+        if !destinations.is_subset(&screens) {
+            return Err("Navigation target does not exist");
+        }
+        Ok(())
+    }
+}
+
+fn insert_id(ids: &mut BTreeSet<u16>, id: u16) -> Result<(), &'static str> {
+    if id == 0 || !ids.insert(id) {
+        return Err("Component, screen and section IDs must be non-zero and unique in scope");
+    }
+    Ok(())
+}
+
+fn validate_label(label: &str) -> Result<(), &'static str> {
+    if label.trim().is_empty()
+        || label.chars().count() > MAX_LABEL_CHARS
+        || label.chars().any(char::is_control)
+    {
+        return Err("Invalid screen title or component label");
+    }
+    Ok(())
+}
+
+/// Example content used by the publisher controls, never by the renderer.
+pub fn example(alternate: bool) -> String {
+    fn node(id: u16, component: Component) -> Node {
+        Node { id, component }
+    }
+    fn button(id: u16, label: &str, action: Action) -> Node {
+        node(
+            id,
+            Component::Button {
+                label: label.into(),
+                action,
+                tone: None,
+            },
+        )
+    }
+    let mut controls = vec![
+        button(3, "Increment", Action::Increment),
+        button(4, "Details", Action::Navigate { screen: 2 }),
+    ];
+    if alternate {
+        controls.reverse();
+    }
+    serde_json::to_string(&Interface {
+        version: SCHEMA_VERSION,
+        home: 1,
+        theme: Theme::default(),
+        screens: vec![
+            Screen {
+                id: 1,
+                title: if alternate {
+                    "Live scoreboard"
+                } else {
+                    "Shared counter"
+                }
+                .into(),
+                sections: vec![
+                    Section {
+                        id: 1,
+                        layout: Layout::Stack,
+                        nodes: vec![
+                            node(
+                                1,
+                                Component::Text {
+                                    label: "This screen is rendered from a published revision."
+                                        .into(),
+                                },
+                            ),
+                            node(
+                                2,
+                                Component::Counter {
+                                    label: "Total".into(),
+                                },
+                            ),
+                        ],
+                    },
+                    Section {
+                        id: 2,
+                        layout: if alternate {
+                            Layout::Stack
+                        } else {
+                            Layout::Row
+                        },
+                        nodes: controls,
+                    },
+                ],
+            },
+            Screen {
+                id: 2,
+                title: "Counter details".into(),
+                sections: vec![Section {
+                    id: 1,
+                    layout: Layout::Stack,
+                    nodes: vec![
+                        node(
+                            5,
+                            Component::Counter {
+                                label: "Current total".into(),
+                            },
+                        ),
+                        button(6, "Reset counter", Action::Reset),
+                        button(7, "Back to counter", Action::Navigate { screen: 1 }),
+                    ],
+                }],
+            },
+        ],
+    })
+    .expect("the Dynamic UI example contains only serializable fields")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn both_examples_use_stable_ids_and_typed_actions() {
+        let a = Interface::decode(&example(false)).unwrap();
+        let b = Interface::decode(&example(true)).unwrap();
+        assert_eq!(a.home, b.home);
+        assert_ne!(a.screen(1).unwrap().title, b.screen(1).unwrap().title);
+        assert_ne!(
+            a.screen(1).unwrap().sections[1].layout,
+            b.screen(1).unwrap().sections[1].layout
+        );
+        assert_eq!(a.action(3), Some(Action::Increment));
+        assert_eq!(b.action(4), Some(Action::Navigate { screen: 2 }));
+        assert_eq!(b.action(6), Some(Action::Reset));
+        assert_eq!(a.action(2), None);
+    }
+
+    #[test]
+    fn refuses_oversized_unknown_and_invalid_definitions() {
+        let body = example(false);
+        for (case, invalid) in [
+            ("size limit", " ".repeat(MAX_REVISION_BYTES + 1)),
+            ("version", body.replace("\"version\":1", "\"version\":99")),
+            ("home route", body.replace("\"home\":1", "\"home\":99")),
+            (
+                "navigation target",
+                body.replace("\"screen\":2", "\"screen\":99"),
+            ),
+            ("duplicate node", body.replace("\"id\":7", "\"id\":3")),
+            ("reserved node", body.replace("\"id\":7", "\"id\":0")),
+            (
+                "unknown action",
+                body.replace("\"kind\":\"increment\"", "\"kind\":\"run_code\""),
+            ),
+            (
+                "unknown action field",
+                body.replace(
+                    "\"kind\":\"increment\"",
+                    "\"kind\":\"increment\",\"amount\":100",
+                ),
+            ),
+            (
+                "unknown component field",
+                body.replace(
+                    "\"label\":\"Total\"",
+                    "\"label\":\"Total\",\"binding\":\"arbitrary\"",
+                ),
+            ),
+            (
+                "control character label",
+                body.replace("\"Total\"", "\"\\n\""),
+            ),
+        ] {
+            assert!(Interface::decode(&invalid).is_err(), "accepted {case}");
+        }
+    }
+}

@@ -2,6 +2,7 @@ use super::buffer::{
     BlockEdit, BlockInsert, BlockStyle, Buffer, Change, ColorTarget, InputMode, Mark, TextMap, Unit,
 };
 use super::flow::{ParagraphGeometry, TextPart, shape_paragraph};
+use crate::Palette;
 use crabtime_domain::blog::{
     BlockKind, Document, ImageAttachment, ImagePosition, ImageSide, ImageType, Marks, RgbColor,
     image_type,
@@ -631,14 +632,17 @@ impl Mode {
 }
 
 type HistoryEntry = Vec<Change>;
+type SearchMatches = (String, Rc<[Range<usize>]>);
 
-pub(super) struct BodySummary {
+pub struct BodySummary {
     pub document: Rc<Document>,
     pub words: usize,
 }
 
-pub(crate) struct Field {
+pub struct Field {
     pub focus: FocusHandle,
+    palette: Palette,
+    body_placeholder: &'static str,
     buffer: Buffer,
     mode: Mode,
     typing: Option<Marks>,
@@ -647,7 +651,7 @@ pub(crate) struct Field {
     flow: RefCell<Option<(FlowKey, Rc<Flow>)>>,
     shapes: RefCell<Option<ParagraphShapes>>,
     summary: OnceCell<BodySummary>,
-    search_matches: RefCell<Option<(String, Rc<[Range<usize>]>)>>,
+    search_matches: RefCell<Option<SearchMatches>>,
     image_cache: RefCell<HashMap<usize, Arc<Image>>>,
     image_ratios: RefCell<HashMap<usize, f32>>,
     selected_picture: Option<usize>,
@@ -694,6 +698,16 @@ impl Field {
         Self::new(Buffer::default(), Mode::Find, cx)
     }
 
+    pub fn themed(mut self, palette: Palette) -> Self {
+        self.palette = palette;
+        self
+    }
+
+    pub fn with_body_placeholder(mut self, placeholder: &'static str) -> Self {
+        self.body_placeholder = placeholder;
+        self
+    }
+
     pub fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.buffer = Buffer::default();
         self.undo.clear();
@@ -707,6 +721,8 @@ impl Field {
     fn new(buffer: Buffer, mode: Mode, cx: &mut Context<Self>) -> Self {
         Self {
             focus: cx.focus_handle(),
+            palette: Palette::default(),
+            body_placeholder: "Start writing your post…",
             buffer,
             mode,
             typing: None,
@@ -738,7 +754,7 @@ impl Field {
         self.buffer.text(0..self.buffer.units.len())
     }
 
-    pub(super) fn summary(&self) -> &BodySummary {
+    pub fn summary(&self) -> &BodySummary {
         self.summary.get_or_init(|| BodySummary {
             document: Rc::new(self.buffer.document()),
             words: self.text().unicode_words().count(),
@@ -814,16 +830,11 @@ impl Field {
         self.buffer.selection_kind()
     }
 
-    pub(super) fn block_summary(&self) -> (usize, bool, bool) {
+    pub fn block_summary(&self) -> (usize, bool, bool) {
         self.buffer.block_summary()
     }
 
-    pub(super) fn edit_blocks(
-        &mut self,
-        action: BlockEdit,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn edit_blocks(&mut self, action: BlockEdit, w: &mut Window, cx: &mut Context<Self>) {
         if self.mode == Mode::Body
             && self.marked.is_none()
             && let Some(change) = self.buffer.edit_selection_blocks(action)
@@ -835,12 +846,7 @@ impl Field {
         }
     }
 
-    pub(super) fn insert_block(
-        &mut self,
-        block: BlockInsert,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn insert_block(&mut self, block: BlockInsert, w: &mut Window, cx: &mut Context<Self>) {
         if self.mode == Mode::Body && self.marked.is_none() {
             let change = self.buffer.insert_block(block);
             self.typing = None;
@@ -1033,11 +1039,11 @@ impl Field {
             .unwrap_or_else(|| self.buffer.near_caret_marks())
     }
 
-    pub(super) fn mark_active(&self, mark: Mark) -> bool {
+    pub fn mark_active(&self, mark: Mark) -> bool {
         self.buffer.mark_active(mark, self.typing_marks())
     }
 
-    pub(super) fn toggle(&mut self, mark: Mark, cx: &mut Context<Self>) {
+    pub fn toggle(&mut self, mark: Mark, cx: &mut Context<Self>) {
         if self.mode != Mode::Body {
             return;
         }
@@ -1064,11 +1070,11 @@ impl Field {
         cx.notify();
     }
 
-    pub(super) fn selection_color(&self, target: ColorTarget) -> Option<RgbColor> {
+    pub fn selection_color(&self, target: ColorTarget) -> Option<RgbColor> {
         self.buffer.selection_color(target, self.typing_marks())
     }
 
-    pub(super) fn apply_color(
+    pub fn apply_color(
         &mut self,
         target: ColorTarget,
         color: Option<RgbColor>,
@@ -1683,7 +1689,7 @@ impl Field {
             let shaped = shape.or_else(|| {
                 let text = if placeholder {
                     match self.mode {
-                        Mode::Body => "Start writing your post…",
+                        Mode::Body => self.body_placeholder,
                         Mode::Title => "Untitled post",
                         Mode::Note => "Click to type a note; Enter to send",
                         Mode::Article => "",
@@ -1710,11 +1716,11 @@ impl Field {
                         len: 0,
                         font,
                         color: if placeholder {
-                            rgb(crate::after_dark::MUTED).into()
+                            rgb(self.palette.muted).into()
                         } else if let Some(color) = marks.text_color {
                             rgb(color.rgb()).into()
                         } else if linked {
-                            rgb(crate::after_dark::MINT).into()
+                            rgb(self.palette.link).into()
                         } else {
                             style.color
                         },
@@ -2002,11 +2008,11 @@ impl Render for Field {
             .border_1()
             .border_color(gpui::transparent_black())
             .when(editable, |el| {
-                el.bg(rgb(crate::after_dark::INSET))
+                el.bg(rgb(self.palette.surface))
                     .border_color(rgb(if focused {
-                        crate::after_dark::PINK
+                        self.palette.accent
                     } else {
-                        crate::after_dark::EDGE
+                        self.palette.border
                     }))
                     .rounded_md()
             })
@@ -2253,6 +2259,7 @@ impl Element for Surface {
     ) {
         let layout = layout.take().unwrap();
         let field = self.field.read(cx);
+        let palette = field.palette;
         let focus = field.focus.clone();
         let selection = field.buffer.selection();
         let caret = field.buffer.caret;
@@ -2306,7 +2313,7 @@ impl Element for Surface {
                     if line.kind == BlockKind::Code {
                         w.paint_quad(fill(
                             Bounds::new(start, size(part.right - part.left, bottom - start.y)),
-                            rgb(0x271a36),
+                            rgb(palette.code),
                         ));
                     }
                     let _ = part.shape.paint_background(
@@ -2321,7 +2328,7 @@ impl Element for Surface {
             }
             if focused {
                 for fragment in layout.fragments(selection.clone(), mask) {
-                    w.paint_quad(fill(fragment, rgb(0x6e315c)));
+                    w.paint_quad(fill(fragment, rgb(palette.selection)));
                 }
             }
             for line in lines {
@@ -2335,7 +2342,7 @@ impl Element for Surface {
                         let run = TextRun {
                             len: marker.len(),
                             font: style.font(),
-                            color: rgb(crate::after_dark::PEACH).into(),
+                            color: rgb(palette.warning).into(),
                             background_color: None,
                             underline: None,
                             strikethrough: None,
@@ -2373,7 +2380,7 @@ impl Element for Surface {
                                 start - point(px(17.), px(0.)),
                                 size(px(2.), bottom - start.y),
                             ),
-                            rgb(crate::after_dark::PINK),
+                            rgb(palette.accent),
                         ));
                     }
                     if line.picture.is_some() {
@@ -2416,7 +2423,7 @@ impl Element for Surface {
                 if let Some((start, side)) = selected_picture
                     && line.range.start == start
                 {
-                    let accent = rgb(crate::after_dark::PINK);
+                    let accent = rgb(palette.accent);
                     picture_outline(picture.bounds, accent.into(), w);
                     w.paint_quad(fill(Field::resize_handle(picture.bounds, side), accent));
                 }
@@ -2426,13 +2433,13 @@ impl Element for Surface {
                     && caret.bottom() > mask.top()
                     && caret.top() < mask.bottom()
                 {
-                    let mint = rgb(crate::after_dark::MINT);
+                    let mint = rgb(palette.link);
                     w.paint_quad(fill(caret, mint));
                     let run = TextRun {
                         len: label.len(),
                         font: style.font(),
                         color: mint.into(),
-                        background_color: Some(rgb(crate::after_dark::NIGHT).into()),
+                        background_color: Some(rgb(palette.overlay).into()),
                         underline: None,
                         strikethrough: None,
                     };
@@ -2455,7 +2462,7 @@ impl Element for Surface {
                 && selected_picture.is_none()
                 && let Some(caret) = layout.caret(caret)
             {
-                w.paint_quad(fill(caret, rgb(crate::after_dark::PINK)));
+                w.paint_quad(fill(caret, rgb(palette.accent)));
             }
             if layout.max_scroll() > px(0.) {
                 let h = bounds.size.height;
@@ -2469,19 +2476,16 @@ impl Element for Surface {
             if let Some((paragraph, resize, side, preview, picture)) = moving_picture {
                 // Paint the preview on top, without rewrapping any text until release.
                 picture.paint(preview.picture, preview.picture, mask, &style, w, cx);
-                let pink = rgb(crate::after_dark::PINK);
+                let pink = rgb(palette.accent);
                 if resize {
                     picture_outline(preview.picture, pink.into(), w);
                     w.paint_quad(fill(Field::resize_handle(preview.picture, side), pink));
                 } else if let Some((target, _)) = layout.drop_target(preview.picture) {
                     let occupied = target.range.start != paragraph && target.picture.is_some();
                     let (color, label) = if occupied {
-                        (
-                            rgb(crate::after_dark::PEACH),
-                            "This paragraph already has an image",
-                        )
+                        (rgb(palette.warning), "This paragraph already has an image")
                     } else {
-                        (rgb(crate::after_dark::MINT), "Drop here to wrap text")
+                        (rgb(palette.link), "Drop here to wrap text")
                     };
                     picture_outline(preview.picture, color.into(), w);
                     let y = layout
@@ -2499,7 +2503,7 @@ impl Element for Surface {
                             len: label.len(),
                             font: style.font(),
                             color: color.into(),
-                            background_color: Some(rgb(crate::after_dark::NIGHT).into()),
+                            background_color: Some(rgb(palette.overlay).into()),
                             underline: None,
                             strikethrough: None,
                         }],

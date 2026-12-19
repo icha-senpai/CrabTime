@@ -7,6 +7,7 @@
 use spacetimedb_sdk::__codegen::{self as __sdk, __lib, __sats, __ws};
 
 pub mod add_note_reducer;
+pub mod apply_lab_record_reducer;
 pub mod blog_access_table;
 pub mod blog_access_type;
 pub mod blog_draft_type;
@@ -18,6 +19,14 @@ pub mod draft_cursor_type;
 pub mod draft_header_type;
 pub mod draft_patch_support_table;
 pub mod draft_patch_support_type;
+pub mod dynamic_lab_access_table;
+pub mod dynamic_lab_access_type;
+pub mod dynamic_lab_counter_table;
+pub mod dynamic_lab_counter_type;
+pub mod dynamic_lab_revision_type;
+pub mod dynamic_lab_table;
+pub mod dynamic_lab_type;
+pub mod edit_lab_draft_reducer;
 pub mod editor_cursors_table;
 pub mod editor_draft_blocks_table;
 pub mod editor_draft_headers_table;
@@ -25,17 +34,37 @@ pub mod editor_drafts_table;
 pub mod editor_name_type;
 pub mod editor_names_table;
 pub mod increment_reducer;
+pub mod invite_lab_draft_reducer;
+pub mod invoke_dynamic_lab_reducer;
+pub mod lab_incident_table;
+pub mod lab_incident_type;
+pub mod lab_operator_access_table;
+pub mod lab_operator_access_type;
+pub mod lab_request_table;
+pub mod lab_request_type;
+pub mod lab_shared_draft_type;
+pub mod lab_stock_table;
+pub mod lab_stock_type;
+pub mod my_lab_draft_table;
 pub mod note_type;
 pub mod notes_table;
 pub mod patch_draft_reducer;
 pub mod prepare_draft_catalog_reducer;
+pub mod publish_dynamic_lab_reducer;
+pub mod publish_lab_draft_reducer;
 pub mod published_post_table;
 pub mod published_post_type;
+pub mod review_lab_draft_reducer;
+pub mod rollback_dynamic_lab_reducer;
 pub mod set_draft_cursor_reducer;
 pub mod set_editor_name_reducer;
+pub mod shared_draft_edit_type;
+pub mod shared_draft_view_type;
+pub mod start_lab_draft_reducer;
 pub mod write_post_reducer;
 
 pub use add_note_reducer::add_note;
+pub use apply_lab_record_reducer::apply_lab_record;
 pub use blog_access_table::*;
 pub use blog_access_type::BlogAccess;
 pub use blog_draft_type::BlogDraft;
@@ -47,6 +76,14 @@ pub use draft_cursor_type::DraftCursor;
 pub use draft_header_type::DraftHeader;
 pub use draft_patch_support_table::*;
 pub use draft_patch_support_type::DraftPatchSupport;
+pub use dynamic_lab_access_table::*;
+pub use dynamic_lab_access_type::DynamicLabAccess;
+pub use dynamic_lab_counter_table::*;
+pub use dynamic_lab_counter_type::DynamicLabCounter;
+pub use dynamic_lab_revision_type::DynamicLabRevision;
+pub use dynamic_lab_table::*;
+pub use dynamic_lab_type::DynamicLab;
+pub use edit_lab_draft_reducer::edit_lab_draft;
 pub use editor_cursors_table::*;
 pub use editor_draft_blocks_table::*;
 pub use editor_draft_headers_table::*;
@@ -54,14 +91,33 @@ pub use editor_drafts_table::*;
 pub use editor_name_type::EditorName;
 pub use editor_names_table::*;
 pub use increment_reducer::increment;
+pub use invite_lab_draft_reducer::invite_lab_draft;
+pub use invoke_dynamic_lab_reducer::invoke_dynamic_lab;
+pub use lab_incident_table::*;
+pub use lab_incident_type::LabIncident;
+pub use lab_operator_access_table::*;
+pub use lab_operator_access_type::LabOperatorAccess;
+pub use lab_request_table::*;
+pub use lab_request_type::LabRequest;
+pub use lab_shared_draft_type::LabSharedDraft;
+pub use lab_stock_table::*;
+pub use lab_stock_type::LabStock;
+pub use my_lab_draft_table::*;
 pub use note_type::Note;
 pub use notes_table::*;
 pub use patch_draft_reducer::patch_draft;
 pub use prepare_draft_catalog_reducer::prepare_draft_catalog;
+pub use publish_dynamic_lab_reducer::publish_dynamic_lab;
+pub use publish_lab_draft_reducer::publish_lab_draft;
 pub use published_post_table::*;
 pub use published_post_type::PublishedPost;
+pub use review_lab_draft_reducer::review_lab_draft;
+pub use rollback_dynamic_lab_reducer::rollback_dynamic_lab;
 pub use set_draft_cursor_reducer::set_draft_cursor;
 pub use set_editor_name_reducer::set_editor_name;
+pub use shared_draft_edit_type::SharedDraftEdit;
+pub use shared_draft_view_type::SharedDraftView;
+pub use start_lab_draft_reducer::start_lab_draft;
 pub use write_post_reducer::write_post;
 
 #[derive(Clone, PartialEq, Debug)]
@@ -75,13 +131,44 @@ pub enum Reducer {
     AddNote {
         text: String,
     },
+    ApplyLabRecord {
+        layout_revision: u64,
+        node_id: u16,
+        record_id: u16,
+        record_revision: u64,
+    },
+    EditLabDraft {
+        edit_json: String,
+    },
     Increment,
+    InviteLabDraft {
+        collaborator: __sdk::Identity,
+        grant: bool,
+    },
+    InvokeDynamicLab {
+        expected_revision: u64,
+        node_id: u16,
+    },
     PatchDraft {
         id: u128,
         base_revision: u64,
         changes: String,
     },
     PrepareDraftCatalog,
+    PublishDynamicLab {
+        expected_revision: u64,
+        definition: String,
+    },
+    PublishLabDraft {
+        expected: u64,
+    },
+    ReviewLabDraft {
+        expected: u64,
+    },
+    RollbackDynamicLab {
+        expected_revision: u64,
+        target_revision: u64,
+    },
     SetDraftCursor {
         post_id: u128,
         revision: u64,
@@ -90,6 +177,7 @@ pub enum Reducer {
     SetEditorName {
         name: String,
     },
+    StartLabDraft,
     WritePost {
         id: u128,
         expected_revision: u64,
@@ -107,11 +195,20 @@ impl __sdk::Reducer for Reducer {
     fn reducer_name(&self) -> &'static str {
         match self {
             Reducer::AddNote { .. } => "add_note",
+            Reducer::ApplyLabRecord { .. } => "apply_lab_record",
+            Reducer::EditLabDraft { .. } => "edit_lab_draft",
             Reducer::Increment => "increment",
+            Reducer::InviteLabDraft { .. } => "invite_lab_draft",
+            Reducer::InvokeDynamicLab { .. } => "invoke_dynamic_lab",
             Reducer::PatchDraft { .. } => "patch_draft",
             Reducer::PrepareDraftCatalog => "prepare_draft_catalog",
+            Reducer::PublishDynamicLab { .. } => "publish_dynamic_lab",
+            Reducer::PublishLabDraft { .. } => "publish_lab_draft",
+            Reducer::ReviewLabDraft { .. } => "review_lab_draft",
+            Reducer::RollbackDynamicLab { .. } => "rollback_dynamic_lab",
             Reducer::SetDraftCursor { .. } => "set_draft_cursor",
             Reducer::SetEditorName { .. } => "set_editor_name",
+            Reducer::StartLabDraft => "start_lab_draft",
             Reducer::WritePost { .. } => "write_post",
             _ => unreachable!(),
         }
@@ -122,7 +219,37 @@ impl __sdk::Reducer for Reducer {
             Reducer::AddNote { text } => {
                 __sats::bsatn::to_vec(&add_note_reducer::AddNoteArgs { text: text.clone() })
             }
+            Reducer::ApplyLabRecord {
+                layout_revision,
+                node_id,
+                record_id,
+                record_revision,
+            } => __sats::bsatn::to_vec(&apply_lab_record_reducer::ApplyLabRecordArgs {
+                layout_revision: layout_revision.clone(),
+                node_id: node_id.clone(),
+                record_id: record_id.clone(),
+                record_revision: record_revision.clone(),
+            }),
+            Reducer::EditLabDraft { edit_json } => {
+                __sats::bsatn::to_vec(&edit_lab_draft_reducer::EditLabDraftArgs {
+                    edit_json: edit_json.clone(),
+                })
+            }
             Reducer::Increment => __sats::bsatn::to_vec(&increment_reducer::IncrementArgs {}),
+            Reducer::InviteLabDraft {
+                collaborator,
+                grant,
+            } => __sats::bsatn::to_vec(&invite_lab_draft_reducer::InviteLabDraftArgs {
+                collaborator: collaborator.clone(),
+                grant: grant.clone(),
+            }),
+            Reducer::InvokeDynamicLab {
+                expected_revision,
+                node_id,
+            } => __sats::bsatn::to_vec(&invoke_dynamic_lab_reducer::InvokeDynamicLabArgs {
+                expected_revision: expected_revision.clone(),
+                node_id: node_id.clone(),
+            }),
             Reducer::PatchDraft {
                 id,
                 base_revision,
@@ -135,6 +262,30 @@ impl __sdk::Reducer for Reducer {
             Reducer::PrepareDraftCatalog => {
                 __sats::bsatn::to_vec(&prepare_draft_catalog_reducer::PrepareDraftCatalogArgs {})
             }
+            Reducer::PublishDynamicLab {
+                expected_revision,
+                definition,
+            } => __sats::bsatn::to_vec(&publish_dynamic_lab_reducer::PublishDynamicLabArgs {
+                expected_revision: expected_revision.clone(),
+                definition: definition.clone(),
+            }),
+            Reducer::PublishLabDraft { expected } => {
+                __sats::bsatn::to_vec(&publish_lab_draft_reducer::PublishLabDraftArgs {
+                    expected: expected.clone(),
+                })
+            }
+            Reducer::ReviewLabDraft { expected } => {
+                __sats::bsatn::to_vec(&review_lab_draft_reducer::ReviewLabDraftArgs {
+                    expected: expected.clone(),
+                })
+            }
+            Reducer::RollbackDynamicLab {
+                expected_revision,
+                target_revision,
+            } => __sats::bsatn::to_vec(&rollback_dynamic_lab_reducer::RollbackDynamicLabArgs {
+                expected_revision: expected_revision.clone(),
+                target_revision: target_revision.clone(),
+            }),
             Reducer::SetDraftCursor {
                 post_id,
                 revision,
@@ -148,6 +299,9 @@ impl __sdk::Reducer for Reducer {
                 __sats::bsatn::to_vec(&set_editor_name_reducer::SetEditorNameArgs {
                     name: name.clone(),
                 })
+            }
+            Reducer::StartLabDraft => {
+                __sats::bsatn::to_vec(&start_lab_draft_reducer::StartLabDraftArgs {})
             }
             Reducer::WritePost {
                 id,
@@ -174,11 +328,19 @@ pub struct DbUpdate {
     blog_access: __sdk::TableUpdate<BlogAccess>,
     counter: __sdk::TableUpdate<Counter>,
     draft_patch_support: __sdk::TableUpdate<DraftPatchSupport>,
+    dynamic_lab: __sdk::TableUpdate<DynamicLab>,
+    dynamic_lab_access: __sdk::TableUpdate<DynamicLabAccess>,
+    dynamic_lab_counter: __sdk::TableUpdate<DynamicLabCounter>,
     editor_cursors: __sdk::TableUpdate<DraftCursor>,
     editor_draft_blocks: __sdk::TableUpdate<DraftBlockRow>,
     editor_draft_headers: __sdk::TableUpdate<DraftHeader>,
     editor_drafts: __sdk::TableUpdate<BlogDraft>,
     editor_names: __sdk::TableUpdate<EditorName>,
+    lab_incident: __sdk::TableUpdate<LabIncident>,
+    lab_operator_access: __sdk::TableUpdate<LabOperatorAccess>,
+    lab_request: __sdk::TableUpdate<LabRequest>,
+    lab_stock: __sdk::TableUpdate<LabStock>,
+    my_lab_draft: __sdk::TableUpdate<SharedDraftView>,
     notes: __sdk::TableUpdate<Note>,
     published_post: __sdk::TableUpdate<PublishedPost>,
 }
@@ -198,6 +360,15 @@ impl TryFrom<__ws::v2::TransactionUpdate> for DbUpdate {
                 "draft_patch_support" => db_update
                     .draft_patch_support
                     .append(draft_patch_support_table::parse_table_update(table_update)?),
+                "dynamic_lab" => db_update
+                    .dynamic_lab
+                    .append(dynamic_lab_table::parse_table_update(table_update)?),
+                "dynamic_lab_access" => db_update
+                    .dynamic_lab_access
+                    .append(dynamic_lab_access_table::parse_table_update(table_update)?),
+                "dynamic_lab_counter" => db_update
+                    .dynamic_lab_counter
+                    .append(dynamic_lab_counter_table::parse_table_update(table_update)?),
                 "editor_cursors" => db_update
                     .editor_cursors
                     .append(editor_cursors_table::parse_table_update(table_update)?),
@@ -213,6 +384,21 @@ impl TryFrom<__ws::v2::TransactionUpdate> for DbUpdate {
                 "editor_names" => db_update
                     .editor_names
                     .append(editor_names_table::parse_table_update(table_update)?),
+                "lab_incident" => db_update
+                    .lab_incident
+                    .append(lab_incident_table::parse_table_update(table_update)?),
+                "lab_operator_access" => db_update
+                    .lab_operator_access
+                    .append(lab_operator_access_table::parse_table_update(table_update)?),
+                "lab_request" => db_update
+                    .lab_request
+                    .append(lab_request_table::parse_table_update(table_update)?),
+                "lab_stock" => db_update
+                    .lab_stock
+                    .append(lab_stock_table::parse_table_update(table_update)?),
+                "my_lab_draft" => db_update
+                    .my_lab_draft
+                    .append(my_lab_draft_table::parse_table_update(table_update)?),
                 "notes" => db_update
                     .notes
                     .append(notes_table::parse_table_update(table_update)?),
@@ -248,6 +434,24 @@ impl __sdk::DbUpdate for DbUpdate {
         diff.counter = cache
             .apply_diff_to_table::<Counter>("counter", &self.counter)
             .with_updates_by_pk(|row| &row.id);
+        diff.dynamic_lab = cache
+            .apply_diff_to_table::<DynamicLab>("dynamic_lab", &self.dynamic_lab)
+            .with_updates_by_pk(|row| &row.id);
+        diff.dynamic_lab_counter = cache
+            .apply_diff_to_table::<DynamicLabCounter>(
+                "dynamic_lab_counter",
+                &self.dynamic_lab_counter,
+            )
+            .with_updates_by_pk(|row| &row.id);
+        diff.lab_incident = cache
+            .apply_diff_to_table::<LabIncident>("lab_incident", &self.lab_incident)
+            .with_updates_by_pk(|row| &row.id);
+        diff.lab_request = cache
+            .apply_diff_to_table::<LabRequest>("lab_request", &self.lab_request)
+            .with_updates_by_pk(|row| &row.id);
+        diff.lab_stock = cache
+            .apply_diff_to_table::<LabStock>("lab_stock", &self.lab_stock)
+            .with_updates_by_pk(|row| &row.id);
         diff.notes = cache
             .apply_diff_to_table::<Note>("notes", &self.notes)
             .with_updates_by_pk(|row| &row.id);
@@ -259,6 +463,10 @@ impl __sdk::DbUpdate for DbUpdate {
         diff.draft_patch_support = cache.apply_diff_to_table::<DraftPatchSupport>(
             "draft_patch_support",
             &self.draft_patch_support,
+        );
+        diff.dynamic_lab_access = cache.apply_diff_to_table::<DynamicLabAccess>(
+            "dynamic_lab_access",
+            &self.dynamic_lab_access,
         );
         diff.editor_cursors = cache
             .apply_diff_to_table::<DraftCursor>("editor_cursors", &self.editor_cursors)
@@ -274,6 +482,12 @@ impl __sdk::DbUpdate for DbUpdate {
         diff.editor_names = cache
             .apply_diff_to_table::<EditorName>("editor_names", &self.editor_names)
             .with_updates_by_pk(|row| &row.connection);
+        diff.lab_operator_access = cache.apply_diff_to_table::<LabOperatorAccess>(
+            "lab_operator_access",
+            &self.lab_operator_access,
+        );
+        diff.my_lab_draft =
+            cache.apply_diff_to_table::<SharedDraftView>("my_lab_draft", &self.my_lab_draft);
 
         diff
     }
@@ -290,6 +504,15 @@ impl __sdk::DbUpdate for DbUpdate {
                 "draft_patch_support" => db_update
                     .draft_patch_support
                     .append(__sdk::parse_row_list_as_inserts(table_rows.rows)?),
+                "dynamic_lab" => db_update
+                    .dynamic_lab
+                    .append(__sdk::parse_row_list_as_inserts(table_rows.rows)?),
+                "dynamic_lab_access" => db_update
+                    .dynamic_lab_access
+                    .append(__sdk::parse_row_list_as_inserts(table_rows.rows)?),
+                "dynamic_lab_counter" => db_update
+                    .dynamic_lab_counter
+                    .append(__sdk::parse_row_list_as_inserts(table_rows.rows)?),
                 "editor_cursors" => db_update
                     .editor_cursors
                     .append(__sdk::parse_row_list_as_inserts(table_rows.rows)?),
@@ -304,6 +527,21 @@ impl __sdk::DbUpdate for DbUpdate {
                     .append(__sdk::parse_row_list_as_inserts(table_rows.rows)?),
                 "editor_names" => db_update
                     .editor_names
+                    .append(__sdk::parse_row_list_as_inserts(table_rows.rows)?),
+                "lab_incident" => db_update
+                    .lab_incident
+                    .append(__sdk::parse_row_list_as_inserts(table_rows.rows)?),
+                "lab_operator_access" => db_update
+                    .lab_operator_access
+                    .append(__sdk::parse_row_list_as_inserts(table_rows.rows)?),
+                "lab_request" => db_update
+                    .lab_request
+                    .append(__sdk::parse_row_list_as_inserts(table_rows.rows)?),
+                "lab_stock" => db_update
+                    .lab_stock
+                    .append(__sdk::parse_row_list_as_inserts(table_rows.rows)?),
+                "my_lab_draft" => db_update
+                    .my_lab_draft
                     .append(__sdk::parse_row_list_as_inserts(table_rows.rows)?),
                 "notes" => db_update
                     .notes
@@ -333,6 +571,15 @@ impl __sdk::DbUpdate for DbUpdate {
                 "draft_patch_support" => db_update
                     .draft_patch_support
                     .append(__sdk::parse_row_list_as_deletes(table_rows.rows)?),
+                "dynamic_lab" => db_update
+                    .dynamic_lab
+                    .append(__sdk::parse_row_list_as_deletes(table_rows.rows)?),
+                "dynamic_lab_access" => db_update
+                    .dynamic_lab_access
+                    .append(__sdk::parse_row_list_as_deletes(table_rows.rows)?),
+                "dynamic_lab_counter" => db_update
+                    .dynamic_lab_counter
+                    .append(__sdk::parse_row_list_as_deletes(table_rows.rows)?),
                 "editor_cursors" => db_update
                     .editor_cursors
                     .append(__sdk::parse_row_list_as_deletes(table_rows.rows)?),
@@ -347,6 +594,21 @@ impl __sdk::DbUpdate for DbUpdate {
                     .append(__sdk::parse_row_list_as_deletes(table_rows.rows)?),
                 "editor_names" => db_update
                     .editor_names
+                    .append(__sdk::parse_row_list_as_deletes(table_rows.rows)?),
+                "lab_incident" => db_update
+                    .lab_incident
+                    .append(__sdk::parse_row_list_as_deletes(table_rows.rows)?),
+                "lab_operator_access" => db_update
+                    .lab_operator_access
+                    .append(__sdk::parse_row_list_as_deletes(table_rows.rows)?),
+                "lab_request" => db_update
+                    .lab_request
+                    .append(__sdk::parse_row_list_as_deletes(table_rows.rows)?),
+                "lab_stock" => db_update
+                    .lab_stock
+                    .append(__sdk::parse_row_list_as_deletes(table_rows.rows)?),
+                "my_lab_draft" => db_update
+                    .my_lab_draft
                     .append(__sdk::parse_row_list_as_deletes(table_rows.rows)?),
                 "notes" => db_update
                     .notes
@@ -372,11 +634,19 @@ pub struct AppliedDiff<'r> {
     blog_access: __sdk::TableAppliedDiff<'r, BlogAccess>,
     counter: __sdk::TableAppliedDiff<'r, Counter>,
     draft_patch_support: __sdk::TableAppliedDiff<'r, DraftPatchSupport>,
+    dynamic_lab: __sdk::TableAppliedDiff<'r, DynamicLab>,
+    dynamic_lab_access: __sdk::TableAppliedDiff<'r, DynamicLabAccess>,
+    dynamic_lab_counter: __sdk::TableAppliedDiff<'r, DynamicLabCounter>,
     editor_cursors: __sdk::TableAppliedDiff<'r, DraftCursor>,
     editor_draft_blocks: __sdk::TableAppliedDiff<'r, DraftBlockRow>,
     editor_draft_headers: __sdk::TableAppliedDiff<'r, DraftHeader>,
     editor_drafts: __sdk::TableAppliedDiff<'r, BlogDraft>,
     editor_names: __sdk::TableAppliedDiff<'r, EditorName>,
+    lab_incident: __sdk::TableAppliedDiff<'r, LabIncident>,
+    lab_operator_access: __sdk::TableAppliedDiff<'r, LabOperatorAccess>,
+    lab_request: __sdk::TableAppliedDiff<'r, LabRequest>,
+    lab_stock: __sdk::TableAppliedDiff<'r, LabStock>,
+    my_lab_draft: __sdk::TableAppliedDiff<'r, SharedDraftView>,
     notes: __sdk::TableAppliedDiff<'r, Note>,
     published_post: __sdk::TableAppliedDiff<'r, PublishedPost>,
     __unused: std::marker::PhantomData<&'r ()>,
@@ -397,6 +667,17 @@ impl<'r> __sdk::AppliedDiff<'r> for AppliedDiff<'r> {
         callbacks.invoke_table_row_callbacks::<DraftPatchSupport>(
             "draft_patch_support",
             &self.draft_patch_support,
+            event,
+        );
+        callbacks.invoke_table_row_callbacks::<DynamicLab>("dynamic_lab", &self.dynamic_lab, event);
+        callbacks.invoke_table_row_callbacks::<DynamicLabAccess>(
+            "dynamic_lab_access",
+            &self.dynamic_lab_access,
+            event,
+        );
+        callbacks.invoke_table_row_callbacks::<DynamicLabCounter>(
+            "dynamic_lab_counter",
+            &self.dynamic_lab_counter,
             event,
         );
         callbacks.invoke_table_row_callbacks::<DraftCursor>(
@@ -422,6 +703,23 @@ impl<'r> __sdk::AppliedDiff<'r> for AppliedDiff<'r> {
         callbacks.invoke_table_row_callbacks::<EditorName>(
             "editor_names",
             &self.editor_names,
+            event,
+        );
+        callbacks.invoke_table_row_callbacks::<LabIncident>(
+            "lab_incident",
+            &self.lab_incident,
+            event,
+        );
+        callbacks.invoke_table_row_callbacks::<LabOperatorAccess>(
+            "lab_operator_access",
+            &self.lab_operator_access,
+            event,
+        );
+        callbacks.invoke_table_row_callbacks::<LabRequest>("lab_request", &self.lab_request, event);
+        callbacks.invoke_table_row_callbacks::<LabStock>("lab_stock", &self.lab_stock, event);
+        callbacks.invoke_table_row_callbacks::<SharedDraftView>(
+            "my_lab_draft",
+            &self.my_lab_draft,
             event,
         );
         callbacks.invoke_table_row_callbacks::<Note>("notes", &self.notes, event);
@@ -1157,11 +1455,19 @@ impl __sdk::SpacetimeModule for RemoteModule {
         blog_access_table::register_table(client_cache);
         counter_table::register_table(client_cache);
         draft_patch_support_table::register_table(client_cache);
+        dynamic_lab_table::register_table(client_cache);
+        dynamic_lab_access_table::register_table(client_cache);
+        dynamic_lab_counter_table::register_table(client_cache);
         editor_cursors_table::register_table(client_cache);
         editor_draft_blocks_table::register_table(client_cache);
         editor_draft_headers_table::register_table(client_cache);
         editor_drafts_table::register_table(client_cache);
         editor_names_table::register_table(client_cache);
+        lab_incident_table::register_table(client_cache);
+        lab_operator_access_table::register_table(client_cache);
+        lab_request_table::register_table(client_cache);
+        lab_stock_table::register_table(client_cache);
+        my_lab_draft_table::register_table(client_cache);
         notes_table::register_table(client_cache);
         published_post_table::register_table(client_cache);
     }
@@ -1169,10 +1475,18 @@ impl __sdk::SpacetimeModule for RemoteModule {
         "blog_access",
         "counter",
         "draft_patch_support",
+        "dynamic_lab",
+        "dynamic_lab_access",
+        "dynamic_lab_counter",
         "editor_cursors",
         "editor_draft_headers",
         "editor_drafts",
         "editor_names",
+        "lab_incident",
+        "lab_operator_access",
+        "lab_request",
+        "lab_stock",
+        "my_lab_draft",
         "notes",
         "published_post",
     ];

@@ -1057,11 +1057,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "crabtime-studio"
+version = "0.1.0"
+dependencies = [
+ "crabtime-domain",
+ "gpui",
+ "unicode-segmentation",
+]
+
+[[package]]
 name = "crabtime-ui"
 version = "0.1.0"
 dependencies = [
  "crabtime-domain",
  "crabtime-stdb-client",
+ "crabtime-studio",
  "gpui",
  "serde",
  "serde_json",

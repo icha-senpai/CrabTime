@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "id": "horizon",
+  "name": "Horizon",
+  "version": 1,
+  "palette": {
+    "canvas": "#101b1d",
+    "surface": "#223235",
+    "inset": "#162528",
+    "border": "#789395",
+    "text": "#fff3d9",
+    "muted": "#c0ccbd",
+    "accent": "#ffcf77",
+    "on_accent": "#261c0e",
+    "success": "#a2e5bb",
+    "warning": "#ffce8e",
+    "danger": "#ffb0aa"
+  },
+  "panel": { "style": "chamfered", "parameters": { "cut": 18 } },
+  "action": { "style": "brackets" }
+}

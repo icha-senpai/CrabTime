@@ -52,8 +52,8 @@ impl Unit {
 }
 
 #[derive(Clone, Default, PartialEq, Eq)]
-pub(super) struct Buffer {
-    pub units: Vec<Unit>,
+pub struct Buffer {
+    pub(super) units: Vec<Unit>,
     first: BlockStyle,
     links: Vec<String>,
     images: Vec<ImageAttachment>,
@@ -64,7 +64,7 @@ pub(super) struct Buffer {
 /// Maps carets and selections across a revision. When block counts match,
 /// keep positions relative to their block: edits on both sides of a caret
 /// must not be treated as one large replacement.
-pub(super) struct TextMap {
+pub struct TextMap {
     first: TextSegment,
     rest: Vec<TextSegment>,
 }
@@ -188,7 +188,7 @@ impl TextSpan {
     }
 }
 
-pub(super) fn document_chars(document: &Document) -> Vec<char> {
+pub fn document_chars(document: &Document) -> Vec<char> {
     let mut text = Vec::new();
     for (index, block) in document.blocks.iter().enumerate() {
         if index > 0 {
@@ -200,7 +200,7 @@ pub(super) fn document_chars(document: &Document) -> Vec<char> {
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum Mark {
+pub enum Mark {
     Bold,
     Italic,
     Underline,
@@ -239,7 +239,7 @@ pub(super) enum InputMode {
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum BlockEdit {
+pub enum BlockEdit {
     MoveUp,
     MoveDown,
     Duplicate,
@@ -247,7 +247,7 @@ pub(super) enum BlockEdit {
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum BlockInsert {
+pub enum BlockInsert {
     Style(BlockKind),
     Section,
     Callout,
@@ -379,7 +379,7 @@ impl Buffer {
         }
     }
 
-    pub fn paragraphs(&self) -> impl Iterator<Item = (Range<usize>, BlockStyle)> + '_ {
+    pub(super) fn paragraphs(&self) -> impl Iterator<Item = (Range<usize>, BlockStyle)> + '_ {
         let mut start = 0;
         let mut kind = self.first;
         self.units
@@ -396,7 +396,7 @@ impl Buffer {
             })
     }
 
-    pub fn paragraph(&self, at: usize) -> (Range<usize>, BlockStyle) {
+    pub(super) fn paragraph(&self, at: usize) -> (Range<usize>, BlockStyle) {
         let (start, kind) = self.units[..at]
             .iter()
             .enumerate()
@@ -467,7 +467,7 @@ impl Buffer {
         kinds.all(|other| other == kind).then_some(kind)
     }
 
-    pub fn set_kind(&mut self, kind: BlockKind) -> Option<Change> {
+    pub(super) fn set_kind(&mut self, kind: BlockKind) -> Option<Change> {
         self.edit_blocks(|mut block| {
             block.kind = kind;
             if !kind.is_list() {
@@ -508,7 +508,7 @@ impl Buffer {
         }
     }
 
-    pub fn edit_selection_blocks(&mut self, edit: BlockEdit) -> Option<Change> {
+    pub(super) fn edit_selection_blocks(&mut self, edit: BlockEdit) -> Option<Change> {
         let selected = self.selected_range();
         let (_, style) = self.paragraph(selected.start);
         let anchor = self.anchor.clamp(selected.start, selected.end) - selected.start;
@@ -576,7 +576,7 @@ impl Buffer {
         Some(change)
     }
 
-    pub fn insert_block(&mut self, insert: BlockInsert) -> Change {
+    pub(super) fn insert_block(&mut self, insert: BlockInsert) -> Change {
         let selected = self.selected_range();
         let (style, units, caret) = match insert {
             BlockInsert::Style(kind) => (BlockStyle::from(kind), Vec::new(), 0),
@@ -620,7 +620,7 @@ impl Buffer {
         change
     }
 
-    pub fn apply_markdown_prefix(&mut self, at: usize) -> Option<Change> {
+    pub(super) fn apply_markdown_prefix(&mut self, at: usize) -> Option<Change> {
         let (range, style) = self.paragraph(at);
         if style.kind != BlockKind::Paragraph
             || style.image.is_some()
@@ -643,7 +643,7 @@ impl Buffer {
         Some(self.replace_block_run(range, kind.into(), Vec::new()))
     }
 
-    pub fn indent(&mut self, deeper: bool) -> Option<Change> {
+    pub(super) fn indent(&mut self, deeper: bool) -> Option<Change> {
         self.edit_blocks(|mut block| {
             if block.kind.is_list() {
                 block.depth = if deeper {
@@ -710,11 +710,15 @@ impl Buffer {
         })
     }
 
-    pub fn set_mark(&mut self, mark: Mark, enable: bool) -> Option<Change> {
+    pub(super) fn set_mark(&mut self, mark: Mark, enable: bool) -> Option<Change> {
         self.update_inline(self.selection(), |style| mark.set(&mut style.marks, enable))
     }
 
-    pub fn set_color(&mut self, target: ColorTarget, color: Option<RgbColor>) -> Option<Change> {
+    pub(super) fn set_color(
+        &mut self,
+        target: ColorTarget,
+        color: Option<RgbColor>,
+    ) -> Option<Change> {
         self.update_inline(self.selection(), |style| {
             target.set(&mut style.marks, color)
         })
@@ -734,7 +738,7 @@ impl Buffer {
         }
     }
 
-    pub fn reset_marks(&mut self) -> Option<Change> {
+    pub(super) fn reset_marks(&mut self) -> Option<Change> {
         self.update_inline(self.selection(), |style| *style = InlineStyle::default())
     }
 
@@ -761,7 +765,7 @@ impl Buffer {
         })
     }
 
-    pub fn replace(
+    pub(super) fn replace(
         &mut self,
         range: Range<usize>,
         text: &str,
@@ -850,7 +854,7 @@ impl Buffer {
             .collect()
     }
 
-    pub fn inline_at(&self, at: usize) -> InlineStyle {
+    pub(super) fn inline_at(&self, at: usize) -> InlineStyle {
         match self.units.get(at) {
             Some(Unit::Text(_, style)) => *style,
             _ => InlineStyle::default(),
@@ -897,7 +901,7 @@ impl Buffer {
         start..end
     }
 
-    pub fn set_link(&mut self, range: Range<usize>, url: Option<&str>) -> Option<Change> {
+    pub(super) fn set_link(&mut self, range: Range<usize>, url: Option<&str>) -> Option<Change> {
         let link = url.map(|url| self.store_link(url));
         self.update_inline(range, |style| style.link = link)
     }
@@ -915,11 +919,15 @@ impl Buffer {
         self.paragraph(self.caret).1.image.map(|id| self.image(id))
     }
 
-    pub fn set_image(&mut self, image: Option<ImageAttachment>) -> Option<Change> {
+    pub(super) fn set_image(&mut self, image: Option<ImageAttachment>) -> Option<Change> {
         self.set_image_at(self.caret, image)
     }
 
-    pub fn set_image_at(&mut self, at: usize, image: Option<ImageAttachment>) -> Option<Change> {
+    pub(super) fn set_image_at(
+        &mut self,
+        at: usize,
+        image: Option<ImageAttachment>,
+    ) -> Option<Change> {
         let (range, mut style) = self.paragraph(at);
         if style.image.map(|id| self.image(id)) == image.as_ref() {
             return None;
@@ -928,7 +936,12 @@ impl Buffer {
         self.change_blocks(vec![(range.start, style)])
     }
 
-    pub fn move_image(&mut self, from: usize, to: usize, image: ImageAttachment) -> Option<Change> {
+    pub(super) fn move_image(
+        &mut self,
+        from: usize,
+        to: usize,
+        image: ImageAttachment,
+    ) -> Option<Change> {
         let (source, mut old) = self.paragraph(from);
         let (target, mut new) = self.paragraph(to);
         if source.start == target.start {
@@ -942,7 +955,11 @@ impl Buffer {
         self.change_blocks(vec![(source.start, old), (target.start, new)])
     }
 
-    pub fn replace_matches(&mut self, ranges: &[Range<usize>], text: &str) -> Option<Change> {
+    pub(super) fn replace_matches(
+        &mut self,
+        ranges: &[Range<usize>],
+        text: &str,
+    ) -> Option<Change> {
         let region = ranges.first()?.start..ranges.last()?.end;
         let replacement: Vec<_> = text
             .chars()
@@ -965,7 +982,7 @@ impl Buffer {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum ColorTarget {
+pub enum ColorTarget {
     Text,
     Highlight,
 }

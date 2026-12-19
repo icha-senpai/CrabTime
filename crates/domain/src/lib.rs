@@ -1,4 +1,5 @@
 pub mod blog;
+pub mod lab;
 
 pub const COUNTER_ID: u8 = 0;
 pub const MAX_NOTE_CHARS: usize = 160;

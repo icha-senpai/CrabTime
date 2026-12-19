@@ -20,7 +20,7 @@ Test date: December 16, 2026. Windows 11 Home build 26300, x64 MSVC, Intel i7-14
 
 ## Repeat the smoke test
 
-1. Follow [the disposable journal setup](../README.md#start-an-isolated-journal), including `--trace` and `?trace=1`, then open **Lab**. A fresh database should show counter `0`, zero notes, and distinct identities in the two independent clients.
+1. Follow [the disposable journal setup](../README.md#start-an-isolated-journal), including `--trace` and `?trace=1`, then open **Lab → Sandbox**. A fresh database should show counter `0`, zero notes, and distinct identities in the two independent clients.
 2. Click **+1 Increment** and send a unique note from Windows. Verify that both clients render the new count and note. Repeat from the browser. You can confirm the author and text in the database using `spacetime sql` without exposing any credentials.
 3. [Simulate a connection loss](#reconnect-without-restarting-the-database) without restarting the in-memory database. Expect `Reconnecting` → `Syncing` → `Live` with no page refresh or app restart. Confirm that the rows and client identities match their values before the outage and that a fresh write is delivered to the peer.
 4. In a fresh browser profile, check that CrabTime obtains an identity and reports `Browser session saved`. Reload, then close and reopen the same profile at the same origin. Confirm the full trace identity is unchanged. Leave the authenticated tab open for more than 60 seconds, repeat the outage, then reload again. This distinguishes a persistent bearer from the one-minute transport token. A successful `POST /v1/identity/websocket-token` on a returning session can be inspected in the DevTools Network panel; do not copy its request headers or the WebSocket query string.

@@ -1,4 +1,5 @@
 mod draft_feed;
+mod lab;
 
 use crabtime_domain::{COUNTER_ID, note_text};
 use crabtime_module_bindings::{
@@ -14,6 +15,10 @@ use crabtime_module_bindings::{
 pub use crabtime_module_bindings::{DraftCursor, DraftHeader, PublishedPost};
 pub use draft_feed::Draft;
 use draft_feed::DraftFeed;
+pub use lab::{
+    LabUpdate, LabWrite, LabWriteError, SharedDraftView, SharedUpdate, SharedWrite, WorkbenchRows,
+    WorkbenchUpdate, collaborator_identity,
+};
 use spacetimedb_sdk::{DbContext, NextReconnect, Table, TableWithPrimaryKey};
 use std::cell::Cell;
 use std::sync::{
@@ -70,12 +75,23 @@ pub enum Event {
     Offline(String),
     WriteFinished(Result<f64, String>),
     BlogWriteFinished(Result<(), BlogWriteError>),
+    LabWriteFinished {
+        attempt: u64,
+        result: Result<f64, LabWriteError>,
+    },
+    SharedWriteFinished {
+        attempt: u64,
+        result: Result<(), LabWriteError>,
+    },
 }
 
 pub struct Update {
     pub events: Vec<Event>,
     pub rows: Option<Rows>,
     pub cursors: Option<Vec<Peer>>,
+    pub lab: Option<LabUpdate>,
+    pub workbench: Option<WorkbenchUpdate>,
+    pub shared: Option<SharedUpdate>,
     pub ended: bool,
 }
 
@@ -94,6 +110,9 @@ pub struct Client {
     cursor_live: Arc<AtomicBool>,
     names_live: Arc<AtomicBool>,
     draft_feed: DraftFeed,
+    lab: lab::Feed,
+    workbench: lab::Feed,
+    shared: lab::Feed,
     prepared_catalog: Cell<bool>,
     rows_ready: Cell<bool>,
 }
@@ -106,6 +125,9 @@ impl Client {
         let cursor_live = Arc::new(AtomicBool::new(false));
         let names_live = Arc::new(AtomicBool::new(false));
         let draft_feed = DraftFeed::default();
+        let lab = lab::Feed::default();
+        let workbench = lab::Feed::default();
+        let shared = lab::Feed::default();
         let with_editor = token.is_some();
         let bearer = Arc::new(token.clone().map(OnceLock::from).unwrap_or_default());
         let builder = DbConnection::builder()
@@ -129,6 +151,9 @@ impl Client {
                 );
                 let names_live = names_live.clone();
                 let catalog = draft_feed.catalog.clone();
+                let lab = lab.clone();
+                let workbench = workbench.clone();
+                let shared = shared.clone();
                 move |conn, identity, token| {
                     // With a supplied bearer, the browser callback may return only the
                     // 60-second WebSocket credential. Keep the original for future reloads
@@ -242,6 +267,9 @@ impl Client {
                         .add_query(|q| q.from.blog_access())
                         .add_query(|q| q.from.published_post())
                         .subscribe();
+                    lab.subscribe(conn);
+                    workbench.subscribe_workbench(conn);
+                    shared.subscribe_shared(conn);
                 }
             })
             .on_automatic_reconnect({
@@ -254,11 +282,27 @@ impl Client {
             })
             .on_connect_error({
                 let emit = emit.clone();
-                move |_, _, next| report_loss(&emit, next, "Connection rejected")
+                let lab = lab.clone();
+                let workbench = workbench.clone();
+                let shared = shared.clone();
+                move |_, _, next| {
+                    lab.unavailable();
+                    workbench.unavailable();
+                    shared.unavailable();
+                    report_loss(&emit, next, "Connection rejected");
+                }
             })
             .on_disconnect({
                 let emit = emit.clone();
-                move |_, _, next| report_loss(&emit, next, "Connection ended")
+                let lab = lab.clone();
+                let workbench = workbench.clone();
+                let shared = shared.clone();
+                move |_, _, next| {
+                    lab.unavailable();
+                    workbench.unavailable();
+                    shared.unavailable();
+                    report_loss(&emit, next, "Connection ended");
+                }
             });
 
         #[cfg(not(target_arch = "wasm32"))]
@@ -290,6 +334,9 @@ impl Client {
             cursor_live,
             names_live,
             draft_feed,
+            lab,
+            workbench,
+            shared,
             prepared_catalog: Cell::new(false),
             rows_ready: Cell::new(false),
         })
@@ -350,11 +397,24 @@ impl Client {
                     })
                     .collect()
             });
-            if ended || rows.is_some() || cursors.is_some() || !events.is_empty() {
+            let lab = self.lab.take(&self.conn);
+            let workbench = self.workbench.take_workbench(&self.conn);
+            let shared = self.shared.take_shared(&self.conn);
+            if ended
+                || rows.is_some()
+                || cursors.is_some()
+                || lab.is_some()
+                || workbench.is_some()
+                || shared.is_some()
+                || !events.is_empty()
+            {
                 return Update {
                     events,
                     rows,
                     cursors,
+                    lab,
+                    workbench,
+                    shared,
                     ended,
                 };
             }
@@ -406,6 +466,14 @@ impl Client {
 
     pub fn repair_draft_watch(&self) {
         self.draft_feed.repair(&self.conn, &self.dirty);
+    }
+
+    pub fn write_lab(&self, attempt: u64, revision: u64, write: LabWrite) -> Result<(), String> {
+        lab::write(&self.conn, self.emit.clone(), attempt, revision, write)
+    }
+
+    pub fn write_shared(&self, attempt: u64, write: SharedWrite) -> Result<(), String> {
+        lab::write_shared(&self.conn, self.emit.clone(), attempt, write)
     }
 
     pub fn increment(&self) -> Result<(), String> {

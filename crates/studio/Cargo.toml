@@ -1,0 +1,10 @@
+[package]
+name = "crabtime-studio"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+crabtime-domain = { path = "../domain" }
+gpui = { version = "=0.3.0", default-features = false }
+unicode-segmentation = "=1.14.0"

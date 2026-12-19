@@ -23,7 +23,8 @@ In a separate six-browser test on a draft of the same size, switching from full-
 - [Signed Dev releases, CrabTime Setup, and updates](docs/releases.md)
 - [Local Windows crash diagnostics](docs/diagnostics.md)
 - [Compatibility and upstream changes](docs/compatibility.md)
-- [Validation and measurements](docs/validation.md), including the original counter and notes demo under **Lab**
+- [Validation and measurements](docs/validation.md), including the original counter and notes demo under **Lab → Sandbox**
+- [Dynamic UI Lab experiment](docs/dynamic-lab.md) and [component gallery and application workbench](docs/ui-workbench.md)
 
 ## Run on Windows
 
@@ -110,7 +111,8 @@ Open [http://127.0.0.1:8081/?trace=1](http://127.0.0.1:8081/?trace=1) in a brows
 | [`crates/domain`](crates/domain) | Shared rich-text document model, content validation and lab rules |
 | [`crates/module-bindings`](crates/module-bindings) | CLI-generated schema, reducer and query bindings used by both clients |
 | [`crates/stdb-client`](crates/stdb-client) | Shared SDK connection, typed subscriptions, draft assembly, writes, and reconnect handling |
-| [`crates/ui`](crates/ui) | Shared GPUI home, searchable archive, article view, artwork, editor and lab |
+| [`crates/studio`](crates/studio) | Reusable GPUI editing and reading surface, buffer, formatting commands, and host palette |
+| [`crates/ui`](crates/ui) | Journal shell, searchable archive, Studio toolbar, collaboration, and Lab |
 | [`apps/desktop`](apps/desktop) | Windows app and Setup, update verification, and local diagnostics |
 | [`apps/web`](apps/web) | WASM bootstrap, browser routing and file picker, and release updates |
 | [`scripts`](scripts), [`packaging/windows`](packaging/windows) | Dev signing, MSIX packaging, release staging, and diagnostics reporting |

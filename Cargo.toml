@@ -6,6 +6,7 @@ members = [
     "crates/domain",
     "crates/module-bindings",
     "crates/stdb-client",
+    "crates/studio",
     "crates/ui",
     "server",
 ]
@@ -19,6 +20,7 @@ publish = false
 crabtime-domain = { path = "crates/domain" }
 crabtime-module-bindings = { path = "crates/module-bindings" }
 crabtime-stdb-client = { path = "crates/stdb-client" }
+crabtime-studio = { path = "crates/studio" }
 crabtime-ui = { path = "crates/ui" }
 gpui = { version = "=0.3.0", default-features = false }
 gpui_platform = { version = "=0.3.0", default-features = false }

@@ -1,14 +1,9 @@
+use crate::ModuleEnvAccess;
 use crabtime_domain::blog::{Document, DraftPatch, title};
 use spacetimedb::{
     ConnectionId, Identity, Query, ReducerContext, Table, Timestamp, ViewContext, reducer, table,
     view,
 };
-
-#[spacetimedb::env]
-pub struct BlogEnv {
-    pub CRABTIME_BLOG_ADMIN: Option<String>,
-    pub CRABTIME_BLOG_EDITORS: Option<String>,
-}
 
 #[table(accessor = blog_draft)]
 pub struct BlogDraft {

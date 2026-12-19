@@ -1,6 +1,6 @@
 # Local crash diagnostics
 
-CrabTime Dev on Windows automatically keeps a small breadcrumb file for recent runs. **Lab → Show diagnostic logs** reveals the folder. A local unpackaged build can opt in with `--diagnostics`. The Studio browser does not collect crash reports.
+CrabTime Dev on Windows automatically keeps a small breadcrumb file for recent runs. **Lab → Sandbox → Show diagnostic logs** reveals the folder. A local unpackaged build can opt in with `--diagnostics`. The Studio browser does not collect crash reports.
 
 Nothing uploads or messages a Delta thread. After reporting a crash in this thread, the agent can read the report on the same development machine. To share one manually, run this in PowerShell 7 from the repo:
 
