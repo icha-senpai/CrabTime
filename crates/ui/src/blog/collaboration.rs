@@ -429,7 +429,8 @@ impl Board {
             }
             return;
         }
-        // Only an existing post or expressly saved new draft is shared automatically.
+        // New post (or an explicit retry) creates the draft. Autosave follows
+        // once that draft is confirmed, or when editing a published post.
         let tracked = same_revision
             || (head.is_none()
                 && editor.revision == 0

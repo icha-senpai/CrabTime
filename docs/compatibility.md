@@ -1,6 +1,6 @@
 # Compatibility notes
 
-Reviewed December 16, 2026. This is the relevant upstream release history from the preceding year, not a list of unrelated changelog entries.
+Reviewed December 18, 2026. This is the relevant upstream release history from the preceding year, not a list of unrelated changelog entries.
 
 | When | First-party evidence | Consequence for CrabTime |
 | --- | --- | --- |
@@ -11,6 +11,7 @@ Reviewed December 16, 2026. This is the relevant upstream release history from t
 | Nov 27 | [Rust 1.100.1](https://blog.rust-lang.org/2026/11/27/Rust-1.100.1/) | Stable MSVC and `wasm32-unknown-unknown` builds use this exact toolchain. GPUI does not promise an MSRV. |
 | Dec 9 | [GPUI standalone announcement](https://zed.dev/blog/gpui-own-repository), [GPUI v0.3.0 source](https://github.com/zed-industries/gpui/tree/v0.3.0), [versioning](https://gpui.rs/docs/reference/versioning/) | Pin `gpui` and `gpui_platform` to the same pre-1.0 release. Use its published Windows and browser backends rather than depending on the Zed monorepo. |
 | Dec 10 | [SpaceTimeDB 2.18.0 release](https://spacetimedb.com/changelog/v2.18.0), [tagged Rust SDK source](https://github.com/clockworklabs/SpacetimeDB/blob/v2.18.0/sdks/rust/src/db_connection.rs) | `with_automatic_reconnect()` is opt-in on the Rust builder. The SDK retries established-session transport losses with backoff and replays subscriptions. The disconnect/error/reconnect callbacks and repeatable subscription `on_applied` matter here; the initial `on_connect` remains `FnOnce` in this pin. |
+| Dec 17 | [SpaceTimeDB 2.19.0 release](https://github.com/clockworklabs/SpacetimeDB/releases/tag/v2.19.0) | This is the current CLI, module, and SDK pin. Regenerate bindings together. Snapshot V1 is the server default; the journal does not need the new file storage or custom migrations to upgrade. |
 
 See also the current [GPUI Windows guide](https://gpui.rs/docs/platforms/windows/), [GPUI web guide](https://gpui.rs/docs/platforms/web/), [SpaceTimeDB Rust reference](https://spacetimedb.com/docs/clients/rust/) and [authentication guide](https://spacetimedb.com/docs/core-concepts/authentication/). Where prose or a different SDK's examples omit the 2.18 Rust reconnect or browser APIs, the tagged Rust source and generated bindings are the authority.
 
@@ -31,6 +32,6 @@ The first browser connection requests a server-issued token. Rust stores it in `
 
 Loopback HTTP is for development. A remote deployment needs HTTPS/WSS, an origin policy permitting the token exchange, and real authentication and authorization. Do not log WebSocket URLs containing tokens. The desktop saves only a confirmed editor credential in Windows Credential Manager, scoped to the endpoint and database.
 
-Automatic reconnect starts **after** an initial authenticated connection. A failed first connection or a rejected stored identity requires reopening the client after correcting the issue. For an intentionally reset test server with new signing keys, remove only CrabTime's storage entry `crabtime:v1:http://127.0.0.1:3000/crabtime-poc` for the app origin and reload. That creates a different identity. Do not copy or paste the token. During replay, old rows stay visible as stale data and writes are disabled; in-flight writes with an unknown result are not retried by the app.
+Automatic reconnect starts **after** an initial authenticated connection. A failed first connection or a rejected stored identity requires reopening the client after correcting the issue. For an intentionally reset test server with new signing keys, remove only CrabTime's storage entry `crabtime:v1:http://127.0.0.1:3000/crabtime-test` for the test app origin and reload. That creates a different identity. Do not copy or paste the token. During replay, old rows stay visible as stale data and writes are disabled; in-flight writes with an unknown result are not retried by the app.
 
 The subscription caches all notes and published posts. The lab shows the newest 25 notes; archive search runs over the browser's subscribed posts. The public site is a GPUI canvas, not semantic HTML: article URLs work using hash navigation, but do not provide server-rendered pages for search engines. Production hardening, cross-browser/device and assistive technology coverage, external identity-provider login and large-data performance are out of scope.

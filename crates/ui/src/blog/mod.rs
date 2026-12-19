@@ -17,7 +17,7 @@ use crabtime_domain::blog::{
 };
 use crabtime_stdb_client::{BlogWriteError, Draft, PublishedPost};
 use field::{CloseMenu, Field, FindInDraft, FindNext, FindPrevious, OpenInsertBlocks, SaveDraft};
-use gpui::{Context, Entity, FontWeight, Window, div, prelude::*, px, rgb};
+use gpui::{ClickEvent, Context, Entity, FontWeight, Window, div, prelude::*, px, rgb};
 use std::{ops::Range, rc::Rc, sync::Arc};
 use toolbar::{PanelKind, Ribbon};
 
@@ -155,6 +155,7 @@ impl Editor {
         if let Some((form, kind)) = self.pending.take() {
             match result {
                 Ok(()) => {
+                    let created = self.revision == 0 && kind == WriteKind::Snapshot;
                     self.saved = form;
                     if kind != WriteKind::Patch {
                         self.revision += 1;
@@ -167,6 +168,8 @@ impl Editor {
                     }
                     self.notice = if kind == WriteKind::Publish {
                         "Published. Readers now see this version.".into()
+                    } else if created {
+                        "This draft is available to editors in Library.".into()
                     } else {
                         "Draft saved. The public version is unchanged.".into()
                     };
@@ -323,11 +326,12 @@ impl Board {
         }
     }
 
-    fn new_blog_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self
-            .editor
-            .as_ref()
-            .is_some_and(|editor| !editor.can_restart(cx))
+    fn new_blog_draft(&mut self, click: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if click.click_count() > 1
+            || self
+                .editor
+                .as_ref()
+                .is_some_and(|editor| !editor.can_restart(cx))
         {
             return;
         }
@@ -340,6 +344,7 @@ impl Board {
         self.opening_draft = None;
         self.editor = Some(editor);
         self.navigate(Route::Studio, cx);
+        self.write_blog(false, cx);
         cx.notify();
     }
 
@@ -853,7 +858,7 @@ impl Board {
                                 "+ New post",
                                 true,
                                 switching,
-                                cx.listener(|board, _, w, cx| board.new_blog_draft(w, cx)),
+                                cx.listener(Self::new_blog_draft),
                             )),
                     ),
             );
@@ -898,6 +903,8 @@ impl Board {
         let dirty = form != editor.saved || editor.unconfirmed.is_some();
         let selected = drafts.iter().find(|d| d.id == editor.id);
         let on_site = published.iter().any(|row| row.id == editor.id);
+        let not_shared = editor.revision == 0 && selected.is_none() && !on_site;
+        let creating = not_shared && editor.pending.is_some();
         let stale = selected.is_some_and(|row| row.revision != editor.revision);
         let conflict = selected.and_then(|row| {
             editor
@@ -912,6 +919,10 @@ impl Board {
             "Edits overlap"
         } else if editor.unconfirmed.is_some() {
             "Checking last save"
+        } else if creating {
+            "Creating draft…"
+        } else if not_shared {
+            "Not shared yet"
         } else if stale {
             "Saved version changed elsewhere"
         } else if dirty {
@@ -998,6 +1009,13 @@ impl Board {
                 div().flex().justify_between().items_center().flex_wrap().gap_2()
                     .child(div().flex().flex_col().gap_1()
                         .child(label(status.to_uppercase()))
+                        .when(not_shared && !creating && editor.unconfirmed.is_none(), |el| {
+                            el.child(div().text_xs().text_color(rgb(MUTED)).child(if self.live {
+                                "Retry sharing to add this draft to Library."
+                            } else {
+                                "Reconnect, then retry sharing. Your work is still in Studio."
+                            }))
+                        })
                         .when(selected.is_some() || on_site, |el| el.child(div().text_xs().text_color(rgb(MUTED))
                             .child(if self.client.as_ref().is_some_and(|client| client.collaboration_available()) {
                                 "Live private draft · publish separately"
@@ -1007,8 +1025,8 @@ impl Board {
                     .child(
                         div().flex().flex_wrap().gap_2()
                             .child(button(
-                                "save-draft", "Save private draft",
-                                enabled && (dirty || (!on_site && selected.is_none())),
+                                "save-draft", if creating { "Creating draft…" } else if not_shared { "Retry sharing" } else { "Save private draft" },
+                                enabled && (dirty || not_shared),
                                 cx.listener(|board, _, _, cx| board.write_blog(false, cx)),
                             ))
                             .child(button(

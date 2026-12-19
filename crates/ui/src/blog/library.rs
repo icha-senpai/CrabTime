@@ -179,7 +179,7 @@ impl Board {
                                 "+ New post",
                                 true,
                                 switching,
-                                cx.listener(|board, _, w, cx| board.new_blog_draft(w, cx)),
+                                cx.listener(Self::new_blog_draft),
                             )),
                     ),
             )

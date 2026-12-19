@@ -5,7 +5,7 @@
 ## Editing and publishing
 
 - The body is one wrapped writing surface. **Enter** splits the paragraph at the caret; Backspace at the start joins it to the previous one. Bulleted and numbered lists and quotes continue on Enter and exit on an empty item. Code lines continue on Enter, including a blank line; choose **Text** to return to prose. Paste can contain multiple paragraphs.
-- Studio starts with no post open. Choose **New post** to create an editor or select a saved post in **Library**.
+- Studio starts with no post open. Choose **New post** to open a blank editor and create a shared private draft in one click. As soon as creation is confirmed, other editors can open **Untitled draft** in **Library**; there’s no first save step. If Studio shows **Not shared yet**, your text stays in the editor and **Retry sharing** tries to create the same draft.
 - The style dropdown in **Editor tools** switches between **Paragraph** and **Heading 1–6**. The buttons beside it apply bulleted list, numbered list, quote, and code styles directly; click an active button again to return to paragraph text. **Insert** (`Ctrl+/`) opens a searchable menu; Enter inserts the first match. It fills an empty block or inserts below your selection instead of replacing your text. **New section** inserts a heading and an empty paragraph, and **Note callout** inserts a quote with a bold “Note:” prefix. At the start of an otherwise empty paragraph, type one to six `#` characters, `-`, `1.`, `>`, or three backticks followed by Space to change the block style as you write. **Blocks** moves, duplicates, or deletes the selected blocks; each action is one undo step.
 - Use the **Text color** (`A`) and **Highlight color** (marker) buttons to open the same color picker. Choose a swatch, drag the hue slider and the saturation/brightness square, or type `#RGB` or `#RRGGBB`. **Apply color** affects the selection or the next text you type. **Default text** and **No highlight** reset just that color.
 - The format buttons apply bold, italic, underline, strike or highlight to the selection, or set the marks for the next text you type. Hover a button to see its name and shortcut. **Clear**, Undo and Redo work across paragraphs. `Ctrl+B`, `Ctrl+I`, `Ctrl+U`, `Ctrl+Shift+S`, and `Ctrl+Shift+H` toggle the five inline marks. `Ctrl+S` saves privately.
@@ -44,7 +44,7 @@ For a journal already running at another endpoint, use that existing server and 
 
 `CRABTIME_BLOG_ADMIN` is an optional **identity**, not a token. Add separate identities in `CRABTIME_BLOG_EDITORS` (comma-separated) rather than sharing a bearer. If neither is configured, all sessions are readers. Every blog write verifies `ctx.sender()` on the server. The caller-scoped `blog_access` view determines whether Studio is shown; `editor_drafts`, `editor_cursors`, and `editor_names` return rows only to authorized editors. Display names are session labels, not verified identities. The public post table contains only deliberately published snapshots.
 
-The configuration uses [SpaceTimeDB's module environment](https://spacetimedb.com/docs/databases/environment-variables/). With a retained database owner login you can change the administrator using `spacetime publish crabtime-blog --env-only --server http://127.0.0.1:3000` with a new `CRABTIME_BLOG_ADMIN` value supplied in the publishing process's environment.
+The configuration uses [SpaceTimeDB's module environment](https://spacetimedb.com/docs/databases/environment-variables/). With a retained database owner login you can change the administrator using `spacetime publish crabtime-journal --env-only --server http://127.0.0.1:3100` with a new `CRABTIME_BLOG_ADMIN` value supplied in the publishing process's environment.
 
 The desktop takes the matching bearer from `CRABTIME_ADMIN_TOKEN` on first use and stores it in Windows Credential Manager only after the server confirms editor access. Relaunches read the credential scoped to that host and database. An explicit token takes precedence; use `--session-only` with an explicit token to avoid storing it, or `--reader` to ignore both supplied and saved tokens. There is no browser admin login UI, and no credential is baked into either binary.
 
@@ -54,12 +54,13 @@ The new database name leaves the original counter demo intact. For a real deploy
 
 ## Smoke test
 
-1. Open the Windows Studio and a visible browser reader against an isolated database using the [README commands](../README.md#run-on-windows). Open the reader’s **Archive**.
-2. Type a title and two paragraphs in the same writing surface. Put the caret in the middle of a paragraph and press Enter, then Backspace at the start of the new paragraph to join them again. Try formatting a selection, continuing a list with Enter, and exiting the list with Enter on a blank item. Save the draft and verify it appears in the dashboard but not in the reader.
+1. Open Windows Studio and a visible browser reader against a [disposable test journal](../README.md#start-an-isolated-journal). Open the reader’s **Archive**.
+2. Click **New post** and verify that a second editor can open **Untitled draft** from Library without a manual save. Type a title and two paragraphs, then check that the changes reach the other editor but not the reader. Try splitting and joining a paragraph, formatting a selection, continuing a list with Enter, and exiting the list on a blank item.
 3. Choose **Preview**, then **Publish now**. Verify the post appears in the archive without refreshing. Open it, copy its link, and open that link in another tab. Edit it, save privately, and verify the prior public text remains. Publish again and verify the same article URL shows the new version.
 4. With an independent reader identity, verify `blog_access` reports no admin access, `editor_drafts` returns no records, direct access to `blog_draft` is denied, and `write_post` is rejected. UI button visibility alone is not an authorization test.
 5. Drag across a paragraph and part of the following block. Right-click inside the selection, copy it, and paste where you can verify the selected text. The dashboard and note composer also offer Cut and Paste; a published article stays read-only. In Chrome, check both keyboard paste and the menu with clipboard permission granted.
 6. Open a saved draft in several editor sessions. Change different paragraphs before autosave, then change different parts of one paragraph. Verify each edit makes it into the saved draft. Move an image while another editor types in that paragraph. Replace the same word in two sessions to verify the overlap review, and check that both sessions stay in the collaborator list while the conflict is unresolved. Repeat **Add image** in a browser and check that a canceled or invalid file does not change the draft.
+7. Close the test clients and press Enter in the test-server terminal to discard the database and remove its temporary files, whether or not the checks passed. For automated tests that need disk persistence across restarts, create a fresh data directory for that run and remove it in teardown after stopping its server. Never use the existing journal’s data directory for a disposable test.
 
 ## Validation results
 
@@ -85,14 +86,11 @@ On an isolated database, an explicit admin token opened the dashboard. Closing a
 
 ### Local editable journal
 
-The local recovery deployment uses `crabtime-journal`. It contains a verified copy of the two published posts from `crabtime-blog`, keeping their IDs, titles and rich-text documents. The originals and the separate `crabtime-writing-check` database were left intact. Private drafts were not copied; imported posts have a new publication timestamp.
+The local recovery deployment uses `crabtime-journal`. It originally imported two published posts from `crabtime-blog`, keeping their IDs, titles, and rich-text documents. Private drafts were not copied; imported posts received a new publication timestamp.
 
 The local Windows executable and reader at `http://127.0.0.1:8080/` now default to this journal. The journal's owner is also its editor. The desktop saves a verified editor credential in Windows Credential Manager for the specific backend URI and database.
 
-The original `crabtime-blog` and `crabtime-poc` databases are also on the shared
-server under their existing names. The old `target/crabtime-db` data folder and
-the historical test databases were removed. To use either retained database,
-set `CRABTIME_DATABASE` without changing the shared server URI.
+`crabtime-journal` is the only retained CrabTime database on the shared local server. The original `crabtime-blog` and `crabtime-poc` databases were deleted. For testing, start a [disposable journal](../README.md#start-an-isolated-journal) instead of recreating either name.
 
 ### Selection and clipboard recheck
 

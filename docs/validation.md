@@ -20,22 +20,36 @@ Test date: December 16, 2026. Windows 11 Home build 26300, x64 MSVC, Intel i7-14
 
 ## Repeat the smoke test
 
-1. Follow [the build/run commands](../README.md#run-on-windows), including `--trace` and `?trace=1`, then open **Lab**. A fresh database should show counter `0`, zero notes, and distinct identities in the two independent clients.
+1. Follow [the disposable journal setup](../README.md#start-an-isolated-journal), including `--trace` and `?trace=1`, then open **Lab**. A fresh database should show counter `0`, zero notes, and distinct identities in the two independent clients.
 2. Click **+1 Increment** and send a unique note from Windows. Verify that both clients render the new count and note. Repeat from the browser. You can confirm the author and text in the database using `spacetime sql` without exposing any credentials.
-3. Leave both clients open. Stop only the local test server, wait about three seconds, then start it with the **same** data directory and JWT key paths. Expect `Reconnecting` → `Syncing` → `Live` with no page refresh or app restart. Confirm that the rows are restored, the identities match their values before the outage, and a fresh write is delivered to the peer.
+3. [Simulate a connection loss](#reconnect-without-restarting-the-database) without restarting the in-memory database. Expect `Reconnecting` → `Syncing` → `Live` with no page refresh or app restart. Confirm that the rows and client identities match their values before the outage and that a fresh write is delivered to the peer.
 4. In a fresh browser profile, check that CrabTime obtains an identity and reports `Browser session saved`. Reload, then close and reopen the same profile at the same origin. Confirm the full trace identity is unchanged. Leave the authenticated tab open for more than 60 seconds, repeat the outage, then reload again. This distinguishes a persistent bearer from the one-minute transport token. A successful `POST /v1/identity/websocket-token` on a returning session can be inspected in the DevTools Network panel; do not copy its request headers or the WebSocket query string.
 5. For memory and latency, keep both clients live with a small, fixed notes set. Read the Windows process working set/private bytes and `crabtimeWasmBytes()` in the browser console. Trigger one increment at a time and capture `write_ms` on the calling client. For browser heap use Chromium's `Runtime.getHeapUsage` after garbage collection or a DevTools memory recording.
 
 ```powershell
-# For an already-running local server. Use the pinned $cli from the README.
-& $cli sql crabtime-poc "SELECT * FROM counter" --server http://127.0.0.1:3000 --anonymous
-& $cli sql crabtime-poc "SELECT id, author, text FROM notes" --server http://127.0.0.1:3000 --anonymous
-& $cli call crabtime-poc add_note '"   "' --server http://127.0.0.1:3000 --anonymous --yes
+# Use the disposable server and the pinned $cli from the README.
+& $cli sql crabtime-test "SELECT * FROM counter" --server http://127.0.0.1:3000 --anonymous
+& $cli sql crabtime-test "SELECT id, author, text FROM notes" --server http://127.0.0.1:3000 --anonymous
+& $cli call crabtime-test add_note '"   "' --server http://127.0.0.1:3000 --anonymous --yes
 Get-Process crabtime-desktop | Select-Object Id, WorkingSet64, PrivateMemorySize64
-Get-ChildItem apps/web/dist | Select-Object Name, Length
+Get-ChildItem target/crabtime-test-web | Select-Object Name, Length
 cargo test --locked --release --workspace
 cargo fmt --all --check
 ```
+
+### Reconnect without restarting the database
+
+Keep the in-memory test server running. Before building the clients, start the loopback proxy in another terminal with Node.js:
+
+```powershell
+node scripts/test-db-proxy.cjs 3001 3000
+```
+
+Use `CRABTIME_SPACETIME_URI=http://127.0.0.1:3001` in **both** client builds. Publish to `crabtime-test` on the actual test server at port `3000`; SQL and reducer calls from the CLI can still use that port during the outage. Once both clients are live, stop **only the proxy** with Ctrl+C. Wait about three seconds, then run the same proxy command again. Both clients should reconnect to the still-running database. When finished, stop the proxy and press Enter in the test-server terminal to discard the test database.
+
+### Verify persistence across a server restart
+
+Only this check needs disk-backed storage. Start `.\scripts\run-test-db.ps1 -RestartCheck` instead of the default launcher, publish the test database once, and write a note or draft. In the test-server terminal, type `R` and press Enter. The launcher stops that process, waits three seconds, then restarts it with the same temporary data directory and keys. Verify that the clients reconnect and the saved data is still there **without republishing**. Press Enter when done to stop the server and delete the directory, even if the test failed.
 
 ## Results
 

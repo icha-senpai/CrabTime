@@ -156,7 +156,7 @@ pub trait editor_draft_blocksQueryTableAccess {
     #[allow(non_snake_case)]
     /// Get a query for a call to the view `DraftBlockRow` with the given arguments.
     fn editor_draft_blocks(&self, post_id: u128)
-    -> __sdk::__query_builder::ViewCall<DraftBlockRow>;
+        -> __sdk::__query_builder::ViewCall<DraftBlockRow>;
 }
 
 impl editor_draft_blocksQueryTableAccess for __sdk::QueryTableAccessor {

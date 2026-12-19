@@ -1,26 +1,39 @@
 # 🦀 CrabTime
 
-CrabTime is a neon after-hours journal. Read the latest posts, search the archive, or open an article directly in the browser. Write and publish in the Windows **Studio**. Both clients use the **same Rust GPUI views and SpaceTimeDB Rust client**. The browser's existing HTML shell and `wasm-bindgen` output only boot the WASM app; the screens, artwork, routing, and editor are Rust. The original shared counter and notes remain under **Lab**.
+CrabTime is a **collaborative writing studio and publishing journal** for Windows and the browser. Write in the same private draft with other editors, preview it as a reader will see it, and publish when it’s ready. Readers get a searchable archive and shareable article links.
 
+The native app and the WebAssembly app share the **same Rust editor, GPUI interface, and SpaceTimeDB client**. The browser shell boots the app; it isn’t a separate editor.
+
+## What you can do
+
+- **Write and lay out full articles.** Use headings, lists, quotes, code blocks, links, custom text and highlight colors, an outline, and find and replace. Drag and resize embedded images and let text wrap around them.
+- **Edit together without taking turns.** Click **New post** to open the editor and create a shared private draft. Other editors can open it from Library as soon as it’s created. See who’s there and where they’re typing. Studio autosaves and syncs changed blocks without resending unchanged images. Review overlaps in the same draft, and reconnect without blindly retrying an unconfirmed save.
+- **Keep drafts separate from publication.** Library distinguishes private drafts, published posts, and unpublished revisions. Only **Publish now** changes what readers see; saving a revision leaves the live article in place.
+- **Run and update it like an installed app.** CrabTime Dev pairs a signed Windows MSIX with versioned web builds on the same update feed. Windows asks before installing an update. Local crash diagnostics help explain what went wrong without uploading drafts or logs.
+
+## Tested with 12 collaborators
+
+On an isolated 48-block draft with two embedded images, 12 browser editors saved all **504 tagged inputs in order**, with no rejected saves in the trials. At **150 ms of simulated round-trip latency** and **10 Mbps downstream per session**, one burst from each of 12 editors took a median of **0.84 s** for everyone to report the final revision. That’s a local benchmark, not a capacity limit or a guarantee for live networks.
+
+In a separate six-browser test on a draft of the same size, switching from full-draft updates to changed blocks cut the traffic for a one-block text edit from **2.56 MB to about 11 KB total**. The first open still loads the complete draft, and reconnecting restores the current revision.
+
+## Guides
+
+- [Studio, publishing, and editor permissions](docs/blog.md)
+- [Signed Dev releases, CrabTime Setup, and updates](docs/releases.md)
+- [Local Windows crash diagnostics](docs/diagnostics.md)
 - [Compatibility and upstream changes](docs/compatibility.md)
-- [Blog workflow and permissions](docs/blog.md)
-- [Stage releases and use CrabTime Setup](docs/releases.md)
-- [Read local Windows crash diagnostics](docs/diagnostics.md)
-- [Original counter/notes validation and measurements](docs/validation.md)
+- [Validation and measurements](docs/validation.md), including the original counter and notes demo under **Lab**
 
 ## Run on Windows
 
-Use PowerShell at the repository root. Install [Rust via rustup](https://rustup.rs/), the [MSVC Desktop development with C++ workload and Windows SDK](https://gpui.rs/docs/platforms/windows/), and [SpaceTimeDB](https://spacetimedb.com/install). The repository selects Rust **1.100.1** and `wasm32-unknown-unknown`. The release pins are **GPUI 0.3.0**, **SpaceTimeDB 2.18.0** (module, SDK, CLI and standalone server) and **wasm-bindgen 0.2.130** (crate and CLI). `Cargo.lock` pins the transitive dependencies.
+Use PowerShell at the repository root. Install [Rust via rustup](https://rustup.rs/), the [MSVC Desktop development with C++ workload and Windows SDK](https://gpui.rs/docs/platforms/windows/), and [SpaceTimeDB](https://spacetimedb.com/install). The repository selects Rust **1.100.1** and `wasm32-unknown-unknown`. The release pins are **GPUI 0.3.0**, **SpaceTimeDB 2.19.0** (module, SDK, CLI and standalone server) and **wasm-bindgen 0.2.130** (crate and CLI). `Cargo.lock` pins the transitive dependencies.
 
-### 1. Start the database
+### Resume an existing journal
 
-Both clients default to the existing `crabtime-journal` database on the shared
-local SpaceTimeDB server at `http://127.0.0.1:3100`. To resume that journal, skip
-the standalone startup and new-database publication below. The clients read
-existing posts as-is. For the extended formats, removed length caps, and
-draft presence, [upgrade the existing module in place](docs/blog.md#upgrading-an-existing-journal)
-before publishing new-format posts. Run Windows Studio using the shared endpoint's
-saved editor credential, then build the browser client:
+Both clients default to `crabtime-journal` on `http://127.0.0.1:3100`. If the server is already running, use it as-is. If it’s stopped, restart it with the **existing data directory** (`target/crabtime-db` if that’s where you stored it) and its original JWT keys. Don’t publish a new database to resume an existing journal.
+
+Use the [installed Dev app](docs/releases.md#develop-with-the-installed-app), or run Windows Studio from source with your saved editor credential:
 
 ```powershell
 $env:CRABTIME_DATABASE = 'crabtime-journal'
@@ -28,50 +41,44 @@ $env:CRABTIME_SPACETIME_URI = 'http://127.0.0.1:3100'
 cargo run --locked -p crabtime-desktop --release --target x86_64-pc-windows-msvc -- --trace
 ```
 
-Set the same environment values in the terminal where you build the browser
-client. If resuming a journal stored in a separate standalone `target/crabtime-db`
-directory instead, restart that instance with its original JWT keys and set
-both clients to its endpoint. Do not publish a new database to resume an existing one.
+Use the same database name and endpoint in **both** client builds. The regular local web feed is served on port `8080`. If you’re updating an older journal, follow the [in-place module upgrade](docs/blog.md#upgrading-an-existing-journal) with data deletion disabled, then update both clients to get the latest collaboration and formatting features.
 
-For a new isolated development instance, set these build-time overrides in
-each terminal used to build or run either client:
+### Start an isolated journal
+
+Use a separate database, data directory, and web port to test writing and publishing without touching your existing journal. Set these build-time overrides in each terminal used to build or run either client:
 
 ```powershell
 $env:CRABTIME_SPACETIME_URI = 'http://127.0.0.1:3000'
-$env:CRABTIME_DATABASE = 'crabtime-blog'
+$env:CRABTIME_DATABASE = 'crabtime-test'
 ```
 
-Install the pinned server via `spacetime version install 2.18.0` if needed. The following uses the official Windows install location and avoids switching the global CLI version or selecting an npm `spacetime` shim on `PATH`. Adjust the directory if your installer used a custom root.
+Install the pinned server via `spacetime version install 2.19.0` if needed. The following uses the official Windows install location and avoids switching the global CLI version or selecting an npm `spacetime` shim on `PATH`. Adjust the directory if your installer used a custom root.
 
 ```powershell
-$stdb = "$env:LOCALAPPDATA\SpacetimeDB\bin\2.18.0"
-& "$stdb\spacetimedb-cli.exe" --version
-& "$stdb\spacetimedb-standalone.exe" start --listen-addr 127.0.0.1:3000 `
-    --data-dir target/crabtime-db --jwt-pub-key-path target/crabtime-db/jwt.pub `
-    --jwt-priv-key-path target/crabtime-db/jwt.key --non-interactive
+.\scripts\run-test-db.ps1
 ```
 
-Keep it running. The standalone binary generates missing JWT keys at the specified paths. Keep the same data directory and keys when restarting; they are ignored by Git.
+Wait for **Test server ready**, then leave that terminal open while you test. When you’re done (even if the test failed), press Enter there. The launcher stops the in-memory server and deletes the temporary directory it created for keys, logs, and cached programs. It refuses to reuse an occupied port and does not touch `crabtime-journal` or any existing data directory. If port `3000` is taken, pass `-Port` with a free port and use that same endpoint in the steps below.
 
-### 2. Publish the module and run the desktop admin
+Keep the database in memory for ordinary tests, including [connection-loss tests](docs/validation.md#reconnect-without-restarting-the-database). Use `.\scripts\run-test-db.ps1 -RestartCheck` only to [test persistence across a server restart](docs/validation.md#verify-persistence-across-a-server-restart).
 
-For a new journal you want to keep, use a recoverable CLI owner login to publish it. In a second terminal, provision one local admin identity, publish the database, and launch the desktop client with that identity's token.
+### Publish the isolated module and run Studio
+
+In a second terminal with the overrides above, provision one local admin identity, publish the disposable database, and launch the desktop client with that identity’s token.
 
 ```powershell
-$cli = "$env:LOCALAPPDATA\SpacetimeDB\bin\2.18.0\spacetimedb-cli.exe"
+$cli = "$env:LOCALAPPDATA\SpacetimeDB\bin\2.19.0\spacetimedb-cli.exe"
 cargo build --locked -p crabtime-server --release --target wasm32-unknown-unknown
 $module = "target/wasm32-unknown-unknown/release/crabtime_server.wasm"
-$admin = Invoke-RestMethod -Method Post http://127.0.0.1:3000/v1/identity
+$admin = Invoke-RestMethod -Method Post "$env:CRABTIME_SPACETIME_URI/v1/identity"
 $env:CRABTIME_BLOG_ADMIN = $admin.identity
 $env:CRABTIME_ADMIN_TOKEN = $admin.token
-& $cli login
-& $cli publish crabtime-blog --bin-path $module --server http://127.0.0.1:3000 --yes=skip-login
-cargo run --locked -p crabtime-desktop --release --target x86_64-pc-windows-msvc -- --trace
+& $cli publish $env:CRABTIME_DATABASE --bin-path $module --server $env:CRABTIME_SPACETIME_URI `
+    --anonymous --no-config --delete-data=never --yes=skip-login
+cargo run --locked -p crabtime-desktop --release --target x86_64-pc-windows-msvc -- --trace --session-only
 ```
 
-On the first successful admin connection, the desktop saves the bearer in Windows Credential Manager for that host and database. Relaunch without setting `CRABTIME_ADMIN_TOKEN` to reuse it, or pass `--reader` to ignore both supplied and saved admin credentials. Never put the token in source, an HTML file, or a URL.
-
-The isolated example uses `crabtime-blog`. For a writing preview, give `CRABTIME_DATABASE` a fresh test name and serve its reader on a separate port such as `8081`. Check the name in the window or tab title before comparing posts. Nothing here clears or changes the original `crabtime-poc` database. Reserve `publish --anonymous` for disposable databases: it does not retain a usable owner login for later updates or recovery.
+Check that the window or tab title says `crabtime-test` before making test edits. `--session-only` keeps the test token out of Windows Credential Manager. Never put the token in source, an HTML file, or a URL. Reserve `publish --anonymous` for disposable databases; use a recoverable owner login for journals you plan to keep.
 
 Rust bindings are checked in. After a schema or reducer change, rebuild the module and regenerate them with the same CLI version:
 
@@ -79,7 +86,7 @@ Rust bindings are checked in. After a schema or reducer change, rebuild the modu
 & $cli generate --lang rust --bin-path $module --out-dir crates/module-bindings/src/generated --yes
 ```
 
-### 3. Build and serve the browser client
+### Build and serve the isolated browser client
 
 In another terminal, install the matching `wasm-bindgen-cli` or use its [0.2.130 release binary](https://github.com/wasm-bindgen/wasm-bindgen/releases/tag/0.2.130). Python is only a local static file server; no Node build is required.
 
@@ -87,25 +94,26 @@ In another terminal, install the matching `wasm-bindgen-cli` or use its [0.2.130
 cargo install wasm-bindgen-cli --version 0.2.130 --locked
 wasm-bindgen --version
 cargo build --locked -p crabtime-web --release --target wasm32-unknown-unknown
-wasm-bindgen --target web --no-typescript --out-dir apps/web/dist --out-name crabtime `
+wasm-bindgen --target web --no-typescript --out-dir target/crabtime-test-web --out-name crabtime `
     target/wasm32-unknown-unknown/release/crabtime_web.wasm
-Copy-Item apps/web/index.html,assets/fonts/license.txt apps/web/dist
-python -m http.server 8080 --bind 127.0.0.1 --directory apps/web/dist
+Copy-Item apps/web/index.html,assets/fonts/license.txt target/crabtime-test-web
+python -m http.server 8081 --bind 127.0.0.1 --directory target/crabtime-test-web
 ```
 
-Open [http://127.0.0.1:8080/?trace=1](http://127.0.0.1:8080/?trace=1) in a browser with WebGPU or WebGL2. Wait for **Live**, then open **Archive** to search all published posts. Individual articles have shareable URLs. The Windows app opens **Studio** after SpaceTimeDB confirms the editor identity. For a publishing smoke test, use an isolated database: create and format a draft, click **Save private draft**, then **Preview** and **Publish now**. The browser should only show the post after publication. Trace mode reports connection state, identity, and counts, not credentials or content.
+Open [http://127.0.0.1:8081/?trace=1](http://127.0.0.1:8081/?trace=1) in a browser with WebGPU or WebGL2 and wait for **Live**. To smoke-test publishing, click **New post** in Windows Studio and write an article. Verify that the shared draft appears in **Library** but not the browser reader’s **Archive**. Then choose **Preview → Publish now** and confirm it appears without a reload. Browser Studio is available to configured editor identities; there is no browser admin login screen. Trace mode reports connection state, identity, and counts, not credentials or content.
 
 ## Code layout
 
 | Path | Responsibility |
 | --- | --- |
-| [`server`](server) | SpaceTimeDB module: admin-only drafts, published snapshots, counter, notes and transactional reducers |
+| [`server`](server) | SpaceTimeDB module: editor-only drafts, block saves and subscriptions, published snapshots, and Lab reducers |
 | [`crates/domain`](crates/domain) | Shared rich-text document model, content validation and lab rules |
 | [`crates/module-bindings`](crates/module-bindings) | CLI-generated schema, reducer and query bindings used by both clients |
-| [`crates/stdb-client`](crates/stdb-client) | SDK connection, typed subscriptions, writes, reconnect lifecycle and view snapshots |
+| [`crates/stdb-client`](crates/stdb-client) | Shared SDK connection, typed subscriptions, draft assembly, writes, and reconnect handling |
 | [`crates/ui`](crates/ui) | Shared GPUI home, searchable archive, article view, artwork, editor and lab |
-| [`apps/desktop`](apps/desktop) | Windows GPUI bootstrap and stdout trace |
-| [`apps/web`](apps/web) | WASM bootstrap, font registration, origin-scoped `localStorage` and console trace |
+| [`apps/desktop`](apps/desktop) | Windows app and Setup, update verification, and local diagnostics |
+| [`apps/web`](apps/web) | WASM bootstrap, browser routing and file picker, and release updates |
+| [`scripts`](scripts), [`packaging/windows`](packaging/windows) | Dev signing, MSIX packaging, release staging, and diagnostics reporting |
 | [`assets`](assets) | Shared red crab mark and embedded IBM Plex Sans with its SIL Open Font License |
 
-This is a loopback demo with public data and reducers, not a production deployment. It uses a server-issued browser identity, not an OIDC account login. Use only sample notes.
+**Deployment scope:** The documented setup is for local development. Drafts are restricted to configured editors on the server, but published posts and Lab activity are public to anyone who can reach the journal. Don’t expose the local setup as-is; configure production authentication and hosting first.
