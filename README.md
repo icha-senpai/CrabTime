@@ -1,10 +1,12 @@
 # 🦀 CrabTime
 
-CrabTime is a **collaborative writing studio and publishing journal** for Windows and the browser. Write in the same private draft with other editors, preview it as a reader will see it, and publish when it’s ready. Readers get a searchable archive and shareable article links.
+CrabTime is both a **collaborative writing studio and publishing journal** you can use today and an **experimental Lab** for building apps that can change while people are using them.
 
-The native app and the WebAssembly app share the **same Rust editor, GPUI interface, and SpaceTimeDB client**. The browser shell boots the app; it isn’t a separate editor.
+The journal is the working reference app. Write in the same private draft with other editors, preview it as a reader will see it, and publish when it’s ready. The Windows and WebAssembly clients share the **same Rust editor, GPUI interface, and SpaceTimeDB client**; the browser shell isn’t a separate editor.
 
-## What you can do
+The Lab asks what people and agents can build or change from inside a running app without a new client release. Run experiments on a separate database to leave the journal untouched. CrabTime tests the ideas; [CrabStack](https://github.com/icha-senpai/CrabStack) is the intended home for the parts that prove reusable.
+
+## What you can do in the journal
 
 - **Write and lay out full articles.** Use headings, lists, quotes, code blocks, links, custom text and highlight colors, an outline, and find and replace. Drag and resize embedded images and let text wrap around them.
 - **Edit together without taking turns.** Click **New post** to open the editor and create a shared private draft. Other editors can open it from Library as soon as it’s created. See who’s there and where they’re typing. Studio autosaves and syncs changed blocks without resending unchanged images. Review overlaps in the same draft, and reconnect without blindly retrying an unconfirmed save.
@@ -17,6 +19,18 @@ On an isolated 48-block draft with two embedded images, 12 browser editors saved
 
 In a separate six-browser test on a draft of the same size, switching from full-draft updates to changed blocks cut the traffic for a one-block text edit from **2.56 MB to about 11 KB total**. The first open still loads the complete draft, and reconnecting restores the current revision.
 
+## Lab roadmap
+
+**Working today:**
+
+- **Live layouts.** Build a screen from shared components and approved actions, then publish it into an already-open Windows or browser client. Restoring an earlier layout doesn’t roll back business records. See the [Dynamic UI Lab](docs/dynamic-lab.md) and [workbench](docs/ui-workbench.md).
+- **Shared human–agent drafts.** A person and a coding agent can edit the same private draft through SpaceTimeDB. CrabTime attributes changes, rejects conflicting edits to the same field, and reserves publication for the Lab admin. See the [shared-draft demo](docs/agent-workbench.md).
+- **Bring Your Own UI.** Two clients can use different local skins on the same workflow without changing what its controls do or what either client can access. See the [Horizon skin demo](docs/byoui-lab.md).
+
+**Next experiment:** Add a native SpaceTimeDB table and an authorized action through a reviewed Rust module update. Then see if an already-open Builder can discover and use both without a client rebuild, and verify that a later schema migration preserves existing records. The Builder can bind to existing data sources today; it can’t create native tables or deploy schema changes.
+
+The [Lab roadmap](docs/CrabTime_Experimental_Lab_Roadmap_v0.1.md) also covers the collaborative canvas, local prediction, and failure testing. The [BYOUI design spec](docs/CrabStack_BYOUI_Design_Specification_v0.1.md) covers future skin and design-tool experiments.
+
 ## Guides
 
 - [Studio, publishing, and editor permissions](docs/blog.md)
@@ -24,7 +38,12 @@ In a separate six-browser test on a draft of the same size, switching from full-
 - [Local Windows crash diagnostics](docs/diagnostics.md)
 - [Compatibility and upstream changes](docs/compatibility.md)
 - [Validation and measurements](docs/validation.md), including the original counter and notes demo under **Lab → Sandbox**
-- [Dynamic UI Lab experiment](docs/dynamic-lab.md) and [component gallery and application workbench](docs/ui-workbench.md)
+
+## License and contributing
+
+CrabTime is open source under the [MIT License](LICENSE.md). Individuals and companies are welcome to use, modify, and redistribute it, including commercially, under the license terms. Third-party materials keep their own licenses, including the bundled [IBM Plex Sans fonts](assets/fonts/license.txt).
+
+If CrabTime helps you and you make an improvement others could use, please consider [opening a pull request upstream](https://github.com/icha-senpai/CrabTime/pulls) so we can review it for inclusion. A short note on what you changed, why, and how you tested it helps. **Contributing back is welcome, not required.**
 
 ## Run on Windows
 
