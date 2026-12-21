@@ -540,6 +540,7 @@ impl Board {
             theme: interface.theme,
             view: &state.preview,
             projection,
+            native: &self.dynamic_lab.native,
             condition: Condition::Normal,
             can_operate: false,
             can_counter: false,

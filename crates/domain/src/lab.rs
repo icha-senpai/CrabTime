@@ -119,6 +119,7 @@ pub enum Action {
     Reset,
     AssignIncident,
     ApproveRequest,
+    Native { source: u16, action: u16 },
 }
 
 impl Interface {
@@ -157,6 +158,34 @@ impl Interface {
                 Component::Button { action, .. } if node.id == node_id => Some(action),
                 _ => None,
             })
+    }
+
+    /// Check availability separately from structural validation: a draft may
+    /// outlive its server, but publication may not bind to an absent capability.
+    pub fn validate_native(
+        &self,
+        has_source: impl Fn(u16) -> bool,
+        has_action: impl Fn(u16, u16) -> bool,
+    ) -> Result<(), &'static str> {
+        for node in self
+            .screens
+            .iter()
+            .flat_map(|screen| &screen.sections)
+            .flat_map(|section| &section.nodes)
+        {
+            match node.component.binding() {
+                Some(Binding::Records(DataSet::Native(source))) if !has_source(source) => {
+                    return Err("A native data source in this layout is not installed");
+                }
+                Some(Binding::Trigger(Action::Native { source, action }))
+                    if !has_action(source, action) =>
+                {
+                    return Err("A native action in this layout is not installed");
+                }
+                _ => {}
+            }
+        }
+        Ok(())
     }
 
     fn validate(&self) -> Result<(), &'static str> {

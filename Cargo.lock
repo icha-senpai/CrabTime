@@ -1051,6 +1051,7 @@ dependencies = [
  "crabtime-domain",
  "crabtime-module-bindings",
  "futures-channel",
+ "serde_json",
  "spacetimedb-sdk",
  "wasm-bindgen-futures",
  "web-time",

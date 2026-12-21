@@ -6,6 +6,8 @@ For a human and a coding agent editing the same draft, see [Shared draft with an
 
 For two clients using different looks on the same workflow, see [BYOUI Lab: apply a local skin](byoui-lab.md).
 
+For a data source and action that appear in the open Builder after a server update, see [Native Lab](native-lab.md).
+
 ## What to try
 
 1. Open **Lab → Components** on Windows or in the browser. The library keeps the pattern, theme, simulated state, and viewport controls next to the preview on wide windows. Try **Narrow**, **Loading**, **Empty**, **Offline**, and **Conflict**. These states use sample records, not a network fault injector.
@@ -19,7 +21,7 @@ The palette covers sections (stack, row, split, grid), text, headings, badges, n
 ## Build and revise a live queue from blank
 
 1. In the Windows admin session, choose **Builder → Blank layout**. Under **Add**, use the **Incidents** source and add **Filter**. The validator identifies the missing collection; choose **Add Incidents collection**, then add **Record details** and **Assign to me**. These are individual controls, not a loaded workspace preset. Use **Outline → Screen title → Properties** to name the screen.
-2. Arrange the components. Select a component in **Outline**, then use **Properties** to change its binding, action, label, or position. **Move to section** keeps the component's ID and settings. Filters, details, and record actions must have a collection for their source on the same screen. Try **Sample data** and **Live rows** in the preview; both are read-only. On a fresh test database the live feed has no workflow rows until the first V2 publication.
+2. Arrange the components. Select a component in **Outline**, then use **Properties** to change its binding, action, label, or position. **Move to section** keeps the component's ID and settings. Filters, details, and record actions must have a collection for their source on the same screen. Try **Sample data** and **Live rows** in the preview; both are read-only. Native components always preview real Lab records. On a fresh test database, the built-in workflow rows appear after the first V2 layout publication.
 3. Keep a browser reader open on **Lab → Workspace**. Publish the draft from Windows and wait for the published revision to appear in the browser. In the browser choose **Unassigned**, then select one of the incidents.
 4. Back in Builder, change the layout or move a component and publish again without replacing the draft. The browser should pick up the new revision without reloading. **Unassigned** should stay selected, and the detail pane should still show the same incident.
 5. Select that incident in the Windows **Workspace** and choose **Assign to me**. Then choose **Layout tools → Restore previous layout**. The browser should see the old layout, while the assignment stays committed. With the **Unassigned** filter, the claimed row drops out of the queue; switch to **Assigned** to confirm that it is still owned.

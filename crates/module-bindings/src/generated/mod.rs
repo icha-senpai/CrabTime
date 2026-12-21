@@ -38,6 +38,10 @@ pub mod invite_lab_draft_reducer;
 pub mod invoke_dynamic_lab_reducer;
 pub mod lab_incident_table;
 pub mod lab_incident_type;
+pub mod lab_native_record_type;
+pub mod lab_native_records_table;
+pub mod lab_native_source_type;
+pub mod lab_native_sources_table;
 pub mod lab_operator_access_table;
 pub mod lab_operator_access_type;
 pub mod lab_request_table;
@@ -95,6 +99,10 @@ pub use invite_lab_draft_reducer::invite_lab_draft;
 pub use invoke_dynamic_lab_reducer::invoke_dynamic_lab;
 pub use lab_incident_table::*;
 pub use lab_incident_type::LabIncident;
+pub use lab_native_record_type::LabNativeRecord;
+pub use lab_native_records_table::*;
+pub use lab_native_source_type::LabNativeSource;
+pub use lab_native_sources_table::*;
 pub use lab_operator_access_table::*;
 pub use lab_operator_access_type::LabOperatorAccess;
 pub use lab_request_table::*;
@@ -337,6 +345,8 @@ pub struct DbUpdate {
     editor_drafts: __sdk::TableUpdate<BlogDraft>,
     editor_names: __sdk::TableUpdate<EditorName>,
     lab_incident: __sdk::TableUpdate<LabIncident>,
+    lab_native_records: __sdk::TableUpdate<LabNativeRecord>,
+    lab_native_sources: __sdk::TableUpdate<LabNativeSource>,
     lab_operator_access: __sdk::TableUpdate<LabOperatorAccess>,
     lab_request: __sdk::TableUpdate<LabRequest>,
     lab_stock: __sdk::TableUpdate<LabStock>,
@@ -387,6 +397,12 @@ impl TryFrom<__ws::v2::TransactionUpdate> for DbUpdate {
                 "lab_incident" => db_update
                     .lab_incident
                     .append(lab_incident_table::parse_table_update(table_update)?),
+                "lab_native_records" => db_update
+                    .lab_native_records
+                    .append(lab_native_records_table::parse_table_update(table_update)?),
+                "lab_native_sources" => db_update
+                    .lab_native_sources
+                    .append(lab_native_sources_table::parse_table_update(table_update)?),
                 "lab_operator_access" => db_update
                     .lab_operator_access
                     .append(lab_operator_access_table::parse_table_update(table_update)?),
@@ -482,6 +498,10 @@ impl __sdk::DbUpdate for DbUpdate {
         diff.editor_names = cache
             .apply_diff_to_table::<EditorName>("editor_names", &self.editor_names)
             .with_updates_by_pk(|row| &row.connection);
+        diff.lab_native_records = cache
+            .apply_diff_to_table::<LabNativeRecord>("lab_native_records", &self.lab_native_records);
+        diff.lab_native_sources = cache
+            .apply_diff_to_table::<LabNativeSource>("lab_native_sources", &self.lab_native_sources);
         diff.lab_operator_access = cache.apply_diff_to_table::<LabOperatorAccess>(
             "lab_operator_access",
             &self.lab_operator_access,
@@ -530,6 +550,12 @@ impl __sdk::DbUpdate for DbUpdate {
                     .append(__sdk::parse_row_list_as_inserts(table_rows.rows)?),
                 "lab_incident" => db_update
                     .lab_incident
+                    .append(__sdk::parse_row_list_as_inserts(table_rows.rows)?),
+                "lab_native_records" => db_update
+                    .lab_native_records
+                    .append(__sdk::parse_row_list_as_inserts(table_rows.rows)?),
+                "lab_native_sources" => db_update
+                    .lab_native_sources
                     .append(__sdk::parse_row_list_as_inserts(table_rows.rows)?),
                 "lab_operator_access" => db_update
                     .lab_operator_access
@@ -598,6 +624,12 @@ impl __sdk::DbUpdate for DbUpdate {
                 "lab_incident" => db_update
                     .lab_incident
                     .append(__sdk::parse_row_list_as_deletes(table_rows.rows)?),
+                "lab_native_records" => db_update
+                    .lab_native_records
+                    .append(__sdk::parse_row_list_as_deletes(table_rows.rows)?),
+                "lab_native_sources" => db_update
+                    .lab_native_sources
+                    .append(__sdk::parse_row_list_as_deletes(table_rows.rows)?),
                 "lab_operator_access" => db_update
                     .lab_operator_access
                     .append(__sdk::parse_row_list_as_deletes(table_rows.rows)?),
@@ -643,6 +675,8 @@ pub struct AppliedDiff<'r> {
     editor_drafts: __sdk::TableAppliedDiff<'r, BlogDraft>,
     editor_names: __sdk::TableAppliedDiff<'r, EditorName>,
     lab_incident: __sdk::TableAppliedDiff<'r, LabIncident>,
+    lab_native_records: __sdk::TableAppliedDiff<'r, LabNativeRecord>,
+    lab_native_sources: __sdk::TableAppliedDiff<'r, LabNativeSource>,
     lab_operator_access: __sdk::TableAppliedDiff<'r, LabOperatorAccess>,
     lab_request: __sdk::TableAppliedDiff<'r, LabRequest>,
     lab_stock: __sdk::TableAppliedDiff<'r, LabStock>,
@@ -708,6 +742,16 @@ impl<'r> __sdk::AppliedDiff<'r> for AppliedDiff<'r> {
         callbacks.invoke_table_row_callbacks::<LabIncident>(
             "lab_incident",
             &self.lab_incident,
+            event,
+        );
+        callbacks.invoke_table_row_callbacks::<LabNativeRecord>(
+            "lab_native_records",
+            &self.lab_native_records,
+            event,
+        );
+        callbacks.invoke_table_row_callbacks::<LabNativeSource>(
+            "lab_native_sources",
+            &self.lab_native_sources,
             event,
         );
         callbacks.invoke_table_row_callbacks::<LabOperatorAccess>(
@@ -1464,6 +1508,8 @@ impl __sdk::SpacetimeModule for RemoteModule {
         editor_drafts_table::register_table(client_cache);
         editor_names_table::register_table(client_cache);
         lab_incident_table::register_table(client_cache);
+        lab_native_records_table::register_table(client_cache);
+        lab_native_sources_table::register_table(client_cache);
         lab_operator_access_table::register_table(client_cache);
         lab_request_table::register_table(client_cache);
         lab_stock_table::register_table(client_cache);
@@ -1483,6 +1529,8 @@ impl __sdk::SpacetimeModule for RemoteModule {
         "editor_drafts",
         "editor_names",
         "lab_incident",
+        "lab_native_records",
+        "lab_native_sources",
         "lab_operator_access",
         "lab_request",
         "lab_stock",

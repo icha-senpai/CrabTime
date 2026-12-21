@@ -537,6 +537,7 @@ impl Board {
             theme,
             view: &bench.gallery_view,
             projection: &bench.samples,
+            native: &self.dynamic_lab.native,
             condition: bench.stress,
             can_operate: false,
             can_counter: false,
@@ -741,6 +742,16 @@ impl Board {
                         .child(kit.secondary("Compose locally. Publish when the layout is ready.")),
                 )
                 .child(kit.badge(role, Tone::Neutral))
+                .when_some(self.schema_editor, |el, open| {
+                    el.child(kit.control(
+                        "compose-native-schema",
+                        "Native schema",
+                        Tone::Neutral,
+                        false,
+                        true,
+                        move |_, _, _| open(),
+                    ))
+                })
                 .when(
                     bench.draft.is_some() && !bench.publication.is_sending(),
                     |el| {
@@ -813,7 +824,10 @@ impl Board {
         let Some(screen) = draft.interface.screen(draft.screen) else {
             return div().child(header);
         };
-        let validation = draft.payload();
+        let validation = draft.payload().and_then(|body| {
+            lab.native.validate(&draft.interface)?;
+            Ok(body)
+        });
         let block = bench.publish_block(lab, self.live, draft.base);
         let can_publish = validation.is_ok() && block.is_none();
         let header = header
@@ -924,7 +938,7 @@ impl Board {
                         let id = screen.id;
                         el.child(div().child(kit.control(
                             "compose-add-required-collection",
-                            format!("Add {} collection", source.name()),
+                            format!("Add {} collection", lab.native.name(source)),
                             Tone::Neutral,
                             false,
                             true,
@@ -945,7 +959,7 @@ impl Board {
                 &lab.projection,
                 if !lab.workflow_ready {
                     Condition::Offline
-                } else if !lab.projection.initialized() {
+                } else if !lab.projection.initialized() && lab.native.sources.is_empty() {
                     Condition::Empty
                 } else {
                     Condition::Normal
@@ -959,6 +973,7 @@ impl Board {
             theme: draft.interface.theme,
             view: &bench.preview_view,
             projection,
+            native: &lab.native,
             condition,
             can_operate: false,
             can_counter: false,
@@ -1485,6 +1500,7 @@ impl Board {
         binding: Binding,
         cx: &mut Context<Self>,
     ) -> Div {
+        let native = &self.dynamic_lab.native;
         let (title, description, options): (_, _, Vec<(String, Binding)>) = match binding {
             Binding::Records(_) => (
                 "DATA SOURCE",
@@ -1492,6 +1508,12 @@ impl Board {
                 DataSet::ALL
                     .into_iter()
                     .map(|source| (source.name().into(), Binding::Records(source)))
+                    .chain(native.sources.iter().map(|source| {
+                        (
+                            source.label.clone(),
+                            Binding::Records(DataSet::Native(source.id)),
+                        )
+                    }))
                     .collect(),
             ),
             Binding::Measure(_) => (
@@ -1508,6 +1530,15 @@ impl Board {
                 Action::SERVER_ACTIONS
                     .into_iter()
                     .map(|action| (action.label().into(), Binding::Trigger(action)))
+                    .chain(native.sources.iter().map(|source| {
+                        (
+                            format!("{} · {}", source.label, source.action_label),
+                            Binding::Trigger(Action::Native {
+                                source: source.id,
+                                action: source.action_id,
+                            }),
+                        )
+                    }))
                     .chain(interface.screens.iter().map(|screen| {
                         (
                             format!("Open {}", screen.title),
@@ -1550,7 +1581,11 @@ impl Board {
 
     fn lab_palette(&self, kit: Tokens, draft: &Draft, cx: &mut Context<Self>) -> Div {
         use Component::*;
-        let source = self.dynamic_lab.workbench.binding;
+        let native = &self.dynamic_lab.native;
+        let source = match self.dynamic_lab.workbench.binding {
+            DataSet::Native(id) if native.source(id).is_none() => DataSet::Incidents,
+            source => source,
+        };
         let mut parts = vec![
             Heading {
                 label: "Section heading".into(),
@@ -1575,28 +1610,34 @@ impl Board {
                 source,
             },
             Collection {
-                label: format!("{} queue", source.name()),
+                label: format!("{} queue", native.name(source)),
                 source,
             },
             Record {
                 label: "Selected record".into(),
                 source,
             },
-            Button {
-                label: if source == DataSet::Incidents {
-                    "Assign to me"
-                } else {
-                    "Review and approve"
-                }
-                .into(),
-                action: if source == DataSet::Incidents {
-                    Action::AssignIncident
-                } else {
-                    Action::ApproveRequest
-                },
-                tone: Some(Tone::Accent),
-            },
         ];
+        let action = match source {
+            DataSet::Incidents => Some(("Assign to me", Action::AssignIncident)),
+            DataSet::Inventory => Some(("Review and approve", Action::ApproveRequest)),
+            DataSet::Native(id) => native.source(id).map(|source| {
+                (
+                    source.action_label.as_str(),
+                    Action::Native {
+                        source: id,
+                        action: source.action_id,
+                    },
+                )
+            }),
+        };
+        if let Some((label, action)) = action {
+            parts.push(Button {
+                label: label.into(),
+                action,
+                tone: Some(Tone::Accent),
+            });
+        }
         parts.extend(
             crabtime_domain::lab::Metric::ALL
                 .into_iter()
@@ -1635,24 +1676,35 @@ impl Board {
             .child(kit.secondary(
                 "Choose a data source for the filter, queue, details, progress, and action.",
             ))
+            .when(matches!(source, DataSet::Native(_)), |el| {
+                el.child(kit.secondary(
+                    "Native sources preview current Lab records. Preview actions stay disabled.",
+                ))
+            })
             .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .children(DataSet::ALL.into_iter().map(|choice| {
-                        kit.control(
-                            key(format!("compose-binding-{}", choice.name())),
-                            choice.name(),
-                            Tone::Neutral,
-                            source == choice,
-                            true,
-                            cx.listener(move |board, _, _, cx| {
-                                board.dynamic_lab.workbench.binding = choice;
-                                cx.notify();
-                            }),
+                div().flex().flex_wrap().gap_2().children(
+                    DataSet::ALL
+                        .into_iter()
+                        .chain(
+                            native
+                                .sources
+                                .iter()
+                                .map(|source| DataSet::Native(source.id)),
                         )
-                    })),
+                        .map(|choice| {
+                            kit.control(
+                                key(format!("compose-binding-{choice:?}")),
+                                native.name(choice).to_owned(),
+                                Tone::Neutral,
+                                source == choice,
+                                true,
+                                cx.listener(move |board, _, _, cx| {
+                                    board.dynamic_lab.workbench.binding = choice;
+                                    cx.notify();
+                                }),
+                            )
+                        }),
+                ),
             )
             .child(
                 div()
@@ -1723,6 +1775,9 @@ impl Board {
             return;
         }
         let Ok(payload) = draft.payload() else { return };
+        if lab.native.validate(&draft.interface).is_err() {
+            return;
+        }
         let base = draft.base;
         let interface = draft.interface.clone();
         let publication = match self.queue_lab(base, LabWrite::Publish(payload), cx) {

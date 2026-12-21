@@ -124,6 +124,12 @@ fn article_link(route: Route) -> Option<String> {
     ))
 }
 
+fn open_schema_editor() {
+    if let Some(window) = web_sys::window() {
+        let _ = window.open_with_url_and_target_and_features("/schema/", "_blank", "noopener");
+    }
+}
+
 #[wasm_bindgen(start)]
 pub fn start() {
     gpui_platform::web_init();
@@ -134,6 +140,14 @@ pub fn start() {
     let tracing = web_sys::window()
         .and_then(|window| window.location().search().ok())
         .is_some_and(|query| query == "?trace=1");
+    let schema_editor = web_sys::window()
+        .and_then(|window| window.document())
+        .is_some_and(|doc| {
+            doc.query_selector("meta[name=crabtime-schema-editor][content=enabled]")
+                .ok()
+                .flatten()
+                .is_some()
+        });
     gpui_platform::single_threaded_web().run(move |cx| {
         cx.text_system()
             .add_fonts(vec![
@@ -176,6 +190,7 @@ pub fn start() {
                 }),
                 diagnostics_folder: None,
                 picture_picker: Some(choose_picture),
+                schema_editor: schema_editor.then_some(open_schema_editor),
             },
         );
     });

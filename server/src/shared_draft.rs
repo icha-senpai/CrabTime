@@ -129,7 +129,9 @@ pub fn edit_lab_draft(ctx: &ReducerContext, edit_json: String) -> Result<(), Str
 pub fn review_lab_draft(ctx: &ReducerContext, expected: u64) -> Result<(), String> {
     let mut draft = draft_for_edit(ctx)?;
     check_revision(&draft, expected)?;
-    shared::decode(&draft.definition)?.encode()?;
+    let interface = shared::decode(&draft.definition)?;
+    interface.encode()?;
+    crate::native_lab::validate(&interface)?;
     draft.in_review = true;
     append(ctx, &mut draft, "Requested layout review".into())?;
     ctx.db.lab_shared_draft().id().update(draft);

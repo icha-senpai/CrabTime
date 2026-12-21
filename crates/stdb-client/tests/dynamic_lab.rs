@@ -1,8 +1,12 @@
 //! Run against the disposable database described in docs/dynamic-lab.md.
-use crabtime_domain::lab::{Action, Interface, TRIAGE, example, shared, workspace_example};
+use crabtime_domain::lab::{
+    Action, Component, DataSet, Interface, Layout, Node, Section, TRIAGE, blank_workspace, example,
+    shared, workspace_example,
+};
 use crabtime_stdb_client::{
-    Client, DATABASE, Event, HOST, LabUpdate, LabWrite, LabWriteError, SharedDraftView,
-    SharedUpdate, SharedWrite, Update, WorkbenchRows, WorkbenchUpdate, collaborator_identity,
+    Client, DATABASE, Event, HOST, LabUpdate, LabWrite, LabWriteError, NativeRows, NativeUpdate,
+    SharedDraftView, SharedUpdate, SharedWrite, Update, WorkbenchRows, WorkbenchUpdate,
+    collaborator_identity,
 };
 use std::{
     future::Future,
@@ -11,6 +15,237 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+
+#[test]
+#[ignore = "run on a fresh loopback database with scripts/test-native-lab.ps1"]
+fn native_equipment_arrives_and_migrates_without_rebuilding_clients() {
+    assert_eq!(DATABASE, "crabtime-native-handoff-test");
+    assert!(HOST.starts_with("http://127.0.0.1:"));
+    let admin = wait(Client::connect(Some(
+        std::env::var("CRABTIME_ADMIN_TOKEN").unwrap(),
+    )))
+    .unwrap();
+    let operator = wait(Client::connect(Some(
+        std::env::var("CRABTIME_LAB_OPERATOR_TOKEN").unwrap(),
+    )))
+    .unwrap();
+    let reader = wait(Client::connect(None)).unwrap();
+    let before = native(&reader, |_| true);
+    assert!(before.sources.is_empty() && before.records.is_empty());
+
+    let mut layout = blank_workspace();
+    let source = DataSet::Native(1);
+    let action = Action::Native {
+        source: 1,
+        action: 1,
+    };
+    layout.screens[0].sections.push(Section {
+        id: 1,
+        layout: Layout::Stack,
+        nodes: vec![
+            Node {
+                id: 1,
+                component: Component::Collection {
+                    source,
+                    label: "Equipment".into(),
+                },
+            },
+            Node {
+                id: 2,
+                component: Component::Button {
+                    label: "Use one unit".into(),
+                    action,
+                    tone: None,
+                },
+            },
+        ],
+    });
+    let definition = layout.encode().unwrap();
+    write(
+        &admin,
+        0,
+        LabWrite::Publish(definition.clone()),
+        Some("not installed"),
+    );
+
+    native_command("publish", "equipment-v1.wasm", None, true);
+    let installed = native(&reader, |rows| !rows.sources.is_empty());
+    let source = &installed.sources[0];
+    assert_eq!(
+        (
+            source.id,
+            source.label.as_str(),
+            source.action_id,
+            source.action_label.as_str()
+        ),
+        (1, "Equipment", 1, "Use one unit")
+    );
+    assert!(installed.records.is_empty());
+    native_command("call", "seed_lab_equipment", None, true);
+    native(&reader, |rows| rows.records.len() == 3);
+
+    let node = &mut layout.screens[0].sections[0].nodes[1];
+    if let Component::Button { action, .. } = &mut node.component {
+        *action = Action::Native {
+            source: 1,
+            action: 9,
+        };
+    }
+    write(
+        &admin,
+        0,
+        LabWrite::Publish(layout.encode().unwrap()),
+        Some("action"),
+    );
+    write(&admin, 0, LabWrite::Publish(definition.clone()), None);
+    assert_eq!(
+        snapshot(&reader, 1, Some(0), false).unwrap().action(2),
+        Some(action)
+    );
+    let use_camera = |revision| LabWrite::Record {
+        node: 2,
+        id: 1,
+        revision,
+    };
+    write(&reader, 1, use_camera(1), Some("operator"));
+    write(&operator, 0, use_camera(1), Some("revision changed"));
+    write(&operator, 1, use_camera(1), None);
+    write(&operator, 1, use_camera(1), Some("Equipment changed"));
+    let v1 = native(&reader, |rows| {
+        rows.records
+            .iter()
+            .any(|row| row.id == 1 && row.revision == 2)
+    });
+    assert_eq!(v1.records[0].summary, "1 units available");
+    assert_eq!(v1.records[2].summary, "4294967295 units available");
+    let before = native_table("U32");
+
+    // The CLI refuses an in-place incompatible change without its typed migration.
+    let refusal = native_command("publish", "equipment-v2.wasm", None, false);
+    assert!(
+        refusal.to_ascii_lowercase().contains("migration"),
+        "{refusal}"
+    );
+    assert_eq!(native_table("U32"), before);
+    native_command(
+        "publish",
+        "migrating.wasm",
+        Some("skip-login,migrate,break-clients"),
+        true,
+    );
+    assert_eq!(native_table("U64"), before);
+
+    // Use the same reducer clients again. A fresh observer is not sufficient:
+    // the reader that subscribed before V1 must see the mutation after V2.
+    replay(&operator);
+    write(&operator, 1, use_camera(2), None);
+    write(&operator, 1, use_camera(3), Some("out of stock"));
+    let after = native(&reader, |rows| {
+        rows.records
+            .iter()
+            .any(|row| row.id == 1 && row.revision == 3)
+    });
+    assert_eq!(after.records.len(), 3);
+    assert_eq!(after.records[0].summary, "0 units available");
+    assert!(after.records[0].done);
+    for (prior, next) in v1.records[1..].iter().zip(&after.records[1..]) {
+        assert_eq!(
+            (
+                prior.id,
+                prior.revision,
+                &prior.title,
+                &prior.detail,
+                &prior.summary
+            ),
+            (
+                next.id,
+                next.revision,
+                &next.title,
+                &next.detail,
+                &next.summary
+            )
+        );
+    }
+    replay(&admin);
+    write(&admin, 1, LabWrite::Publish(definition), None);
+    write(&admin, 2, LabWrite::Rollback(1), None);
+    assert_eq!(
+        snapshot(&reader, 3, Some(0), false).unwrap().action(2),
+        Some(action)
+    );
+}
+
+fn replay(client: &Client) {
+    let mut reconnecting = false;
+    until(client, |update| {
+        for event in update.events {
+            match event {
+                Event::Replaying { .. } => reconnecting = true,
+                Event::Live if reconnecting => return Some(()),
+                _ => {}
+            }
+        }
+        None
+    });
+}
+
+fn native(client: &Client, predicate: impl Fn(&NativeRows) -> bool) -> NativeRows {
+    until(client, |update| match update.native {
+        Some(NativeUpdate::Snapshot(rows)) if predicate(&rows) => Some(rows),
+        _ => None,
+    })
+}
+
+fn native_table(quantity_type: &str) -> Vec<serde_json::Value> {
+    let json = native_command(
+        "sql",
+        "SELECT id, revision, name, description, quantity FROM lab_equipment",
+        None,
+        true,
+    );
+    let table: serde_json::Value =
+        serde_json::from_str(&json).expect("native equipment table JSON");
+    assert!(table[0]["schema"]["elements"][4]["algebraic_type"][quantity_type].is_array());
+    let mut rows = table[0]["rows"].as_array().unwrap().clone();
+    rows.sort_by_key(|row| row[0].as_u64().unwrap());
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[2][4].as_u64(), Some(u64::from(u32::MAX)));
+    rows
+}
+
+fn native_command(command: &str, value: &str, yes: Option<&str>, success: bool) -> String {
+    use std::{env, path::PathBuf, process::Command};
+    let mut cli = Command::new(env::var_os("CRABTIME_NATIVE_CLI").unwrap());
+    cli.arg("--config-path")
+        .arg(env::var_os("CRABTIME_NATIVE_CONFIG").unwrap())
+        .args([command, DATABASE, "--server", HOST, "--no-config"]);
+    match command {
+        "publish" => {
+            cli.arg("--bin-path")
+                .arg(PathBuf::from(env::var_os("CRABTIME_NATIVE_MODULES").unwrap()).join(value))
+                .arg("--delete-data=never")
+                .arg(format!("--yes={}", yes.unwrap_or("skip-login,migrate")));
+        }
+        "sql" => {
+            cli.args(["--format", "json", value]);
+        }
+        "call" => {
+            cli.arg(value);
+        }
+        _ => unreachable!(),
+    }
+    let result = cli
+        .output()
+        .expect("could not run the pinned SpaceTimeDB CLI");
+    let out = String::from_utf8_lossy(&result.stdout);
+    let err = String::from_utf8_lossy(&result.stderr);
+    assert_eq!(result.status.success(), success, "{out}{err}");
+    if success {
+        out.into_owned()
+    } else {
+        format!("{out}{err}")
+    }
+}
 
 #[test]
 #[ignore = "requires a fresh local crabtime-dynamic-lab-test database and admin token"]

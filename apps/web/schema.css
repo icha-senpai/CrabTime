@@ -1,0 +1,16 @@
+:root { color-scheme: dark; color: #e8edf5; background: #131824; font: 16px/1.5 system-ui; }
+main { max-width: 64rem; padding: 1.5rem; margin: auto; }
+header, section, #create, #unlock { padding: 1.25rem; margin-bottom: 1rem; background: #1b2230; border: 1px solid #394356; border-radius: .6rem; }
+h1, h2, h3, p { margin: 0 0 .75rem; }
+.eyebrow { font-size: .8rem; letter-spacing: .12em; color: #a9b7d0; }
+label { display: inline-flex; flex-direction: column; gap: .25rem; margin: .25rem .65rem .65rem 0; }
+input, select, button { padding: .52rem .7rem; border-radius: .35rem; background: #141a26; color: inherit; border: 1px solid #53617a; font: inherit; }
+button { cursor: pointer; margin: .25rem .3rem .25rem 0; }
+button:hover, button[aria-pressed="true"] { background: #344a68; }
+button:disabled { opacity: .55; cursor: wait; }
+a { color: #a9c9ff; }
+:focus-visible { outline: 2px solid #a9c9ff; outline-offset: 3px; }
+pre { background: #111621; border-radius: .3rem; padding: .8rem; max-height: 28rem; overflow: auto; }
+fieldset { border: 1px solid #394356; margin: .5rem 0; }
+#message:not(:empty) { padding: .7rem; background: #252e40; position: sticky; top: 0; z-index: 1; }
+#message[data-kind="error"] { border-left: .25rem solid #e78b91; }

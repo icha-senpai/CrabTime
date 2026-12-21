@@ -1,6 +1,5 @@
 use super::Event;
 use crabtime_domain::lab::{INSTANCE, shared::Edit};
-pub use crabtime_module_bindings::SharedDraftView;
 use crabtime_module_bindings::{
     DbConnection, DynamicLab, DynamicLabAccessTableAccess, DynamicLabCounterTableAccess,
     DynamicLabTableAccess, LabIncident, LabIncidentTableAccess, LabOperatorAccessTableAccess,
@@ -9,6 +8,11 @@ use crabtime_module_bindings::{
     dynamic_labQueryTableAccess, invoke_dynamic_lab, lab_incidentQueryTableAccess,
     lab_operator_accessQueryTableAccess, lab_requestQueryTableAccess, lab_stockQueryTableAccess,
     publish_dynamic_lab, rollback_dynamic_lab,
+};
+pub use crabtime_module_bindings::{LabNativeRecord, LabNativeSource, SharedDraftView};
+use crabtime_module_bindings::{
+    LabNativeRecordsTableAccess, LabNativeSourcesTableAccess, lab_native_recordsQueryTableAccess,
+    lab_native_sourcesQueryTableAccess,
 };
 use crabtime_module_bindings::{
     MyLabDraftTableAccess, edit_lab_draft, invite_lab_draft, my_lab_draftQueryTableAccess,
@@ -49,6 +53,17 @@ pub struct WorkbenchRows {
 pub enum WorkbenchUpdate {
     Unavailable,
     Snapshot(WorkbenchRows),
+}
+
+#[derive(Default)]
+pub struct NativeRows {
+    pub sources: Vec<LabNativeSource>,
+    pub records: Vec<LabNativeRecord>,
+}
+
+pub enum NativeUpdate {
+    Unavailable,
+    Snapshot(NativeRows),
 }
 
 pub enum SharedUpdate {
@@ -191,6 +206,49 @@ impl Feed {
                 .iter()
                 .any(|row| row.can_operate),
         }))
+    }
+
+    pub fn subscribe_native(&self, conn: &DbConnection) {
+        let changed = self.signal();
+        conn.db
+            .lab_native_sources()
+            .on_insert(move |_, _| changed());
+        let changed = self.signal();
+        conn.db
+            .lab_native_sources()
+            .on_delete(move |_, _| changed());
+        let changed = self.signal();
+        conn.db
+            .lab_native_records()
+            .on_insert(move |_, _| changed());
+        let changed = self.signal();
+        conn.db
+            .lab_native_records()
+            .on_delete(move |_, _| changed());
+        let applied = self.clone();
+        let failed = self.clone();
+        // Older servers need not expose this catalog. Do not take the built-in
+        // workflow or journal subscriptions down when it is absent.
+        conn.subscription_builder()
+            .on_applied(move |_| applied.applied())
+            .on_error(move |_, _| failed.unavailable())
+            .add_query(|q| q.from.lab_native_sources())
+            .add_query(|q| q.from.lab_native_records())
+            .subscribe();
+    }
+
+    pub fn take_native(&self, conn: &DbConnection) -> Option<NativeUpdate> {
+        if !self.dirty.swap(false, Ordering::Relaxed) {
+            return None;
+        }
+        if !self.ready.load(Ordering::Relaxed) {
+            return Some(NativeUpdate::Unavailable);
+        }
+        let mut sources: Vec<_> = conn.db.lab_native_sources().iter().collect();
+        sources.sort_by_key(|source| source.id);
+        let mut records: Vec<_> = conn.db.lab_native_records().iter().collect();
+        records.sort_by_key(|row| (row.source, row.id));
+        Some(NativeUpdate::Snapshot(NativeRows { sources, records }))
     }
 
     pub fn subscribe_shared(&self, conn: &DbConnection) {

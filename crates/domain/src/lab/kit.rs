@@ -61,6 +61,7 @@ impl Tone {
 pub enum DataSet {
     Incidents,
     Inventory,
+    Native(u16),
 }
 
 impl DataSet {
@@ -70,6 +71,7 @@ impl DataSet {
         match self {
             Self::Incidents => "Incidents",
             Self::Inventory => "Inventory",
+            Self::Native(_) => "Native source",
         }
     }
 }
@@ -119,6 +121,7 @@ impl Action {
             Self::Increment => "Increment counter",
             Self::Reset => "Reset counter",
             Self::Navigate { .. } => "Open screen",
+            Self::Native { .. } => "Native record action",
         }
     }
 
@@ -126,6 +129,7 @@ impl Action {
         match self {
             Self::AssignIncident => Some(DataSet::Incidents),
             Self::ApproveRequest => Some(DataSet::Inventory),
+            Self::Native { source, .. } => Some(DataSet::Native(source)),
             _ => None,
         }
     }

@@ -1,9 +1,9 @@
 use super::kit::Tokens;
 use crate::Board;
 use crabtime_domain::lab::{
-    Action, Component, DataSet, Interface, Layout, Metric, Node, Theme, Tone,
+    Action, Binding, Component, DataSet, Interface, Layout, Metric, Node, Theme, Tone,
 };
-use crabtime_stdb_client::{LabWrite, WorkbenchRows};
+use crabtime_stdb_client::{LabNativeSource, LabWrite, NativeRows, WorkbenchRows};
 use gpui::{AnyElement, Context, Div, ElementId, div, prelude::*, px};
 use std::collections::BTreeMap;
 
@@ -53,6 +53,8 @@ impl Filter {
             (Self::Done, DataSet::Incidents) => "Assigned",
             (Self::Open, DataSet::Inventory) => "Pending",
             (Self::Done, DataSet::Inventory) => "Approved",
+            (Self::Open, DataSet::Native(_)) => "Open",
+            (Self::Done, DataSet::Native(_)) => "Done",
         }
     }
 
@@ -89,14 +91,9 @@ impl ViewState {
             .retain(|(id, _), _| interface.screen(*id).is_some());
     }
 
-    fn record<'a>(
-        &self,
-        screen: u16,
-        source: DataSet,
-        projection: &'a Projection,
-    ) -> Option<&'a Record> {
+    fn record<'a>(&self, screen: u16, source: DataSet, rows: &'a [Record]) -> Option<&'a Record> {
         let id = self.records.get(&(screen, source))?.id?;
-        projection.rows(source).iter().find(|row| row.id == id)
+        rows.iter().find(|row| row.id == id)
     }
 }
 
@@ -115,6 +112,62 @@ pub(super) struct Record {
     done: bool,
     urgent: bool,
     meta: String,
+    status: Option<String>,
+}
+
+#[derive(Default)]
+pub(super) struct NativeProjection {
+    pub sources: Vec<LabNativeSource>,
+    records: BTreeMap<u16, Vec<Record>>,
+}
+
+impl From<NativeRows> for NativeProjection {
+    fn from(rows: NativeRows) -> Self {
+        let mut records = BTreeMap::<_, Vec<_>>::new();
+        for row in rows.records {
+            records.entry(row.source).or_default().push(Record {
+                id: row.id,
+                revision: row.revision,
+                title: row.title,
+                detail: row.detail,
+                done: row.done,
+                urgent: false,
+                meta: row.summary,
+                status: Some(row.status),
+            });
+        }
+        Self {
+            sources: rows.sources,
+            records,
+        }
+    }
+}
+
+impl NativeProjection {
+    pub fn source(&self, id: u16) -> Option<&LabNativeSource> {
+        self.sources.iter().find(|source| source.id == id)
+    }
+
+    pub fn name(&self, source: DataSet) -> &str {
+        if let DataSet::Native(id) = source
+            && let Some(source) = self.source(id)
+        {
+            return &source.label;
+        }
+        source.name()
+    }
+
+    pub fn action(&self, source: u16, action: u16) -> bool {
+        self.source(source)
+            .is_some_and(|row| row.action_id == action)
+    }
+
+    pub fn validate(&self, interface: &Interface) -> Result<(), &'static str> {
+        interface.validate_native(
+            |id| self.source(id).is_some(),
+            |id, action| self.action(id, action),
+        )
+    }
 }
 
 impl From<WorkbenchRows> for Projection {
@@ -135,6 +188,7 @@ impl From<WorkbenchRows> for Projection {
                     done: row.assignee.is_some(),
                     urgent: row.urgent,
                     meta,
+                    status: None,
                 }
             })
             .collect();
@@ -149,6 +203,7 @@ impl From<WorkbenchRows> for Projection {
                 done: row.approved,
                 urgent: false,
                 meta: format!("{} units requested", row.quantity),
+                status: None,
             })
             .collect();
         Self {
@@ -168,6 +223,7 @@ impl Projection {
         match source {
             DataSet::Incidents => &self.incidents,
             DataSet::Inventory => &self.requests,
+            DataSet::Native(_) => &[],
         }
     }
 
@@ -206,6 +262,7 @@ impl Projection {
                     done: false,
                     urgent: true,
                     meta: "No owner yet".into(),
+                    status: None,
                 },
                 Record {
                     id: 2,
@@ -215,6 +272,7 @@ impl Projection {
                     done: true,
                     urgent: false,
                     meta: "Assigned to a sample operator".into(),
+                    status: None,
                 },
             ],
             requests: vec![Record {
@@ -225,6 +283,7 @@ impl Projection {
                 done: false,
                 urgent: false,
                 meta: "2 units requested".into(),
+                status: None,
             }],
         }
     }
@@ -278,6 +337,7 @@ pub(super) struct Renderer<'a> {
     pub skin: Option<Tokens>,
     pub view: &'a ViewState,
     pub projection: &'a Projection,
+    pub native: &'a NativeProjection,
     pub condition: Condition,
     pub can_operate: bool,
     pub can_counter: bool,
@@ -286,6 +346,13 @@ pub(super) struct Renderer<'a> {
 }
 
 impl Renderer<'_> {
+    fn rows(&self, source: DataSet) -> &[Record] {
+        match source {
+            DataSet::Native(id) => self.native.records.get(&id).map_or(&[], Vec::as_slice),
+            _ => self.projection.rows(source),
+        }
+    }
+
     pub fn interface(&self, interface: &Interface, cx: &mut Context<Board>) -> Div {
         self.render_interface(interface, None, cx)
     }
@@ -411,6 +478,24 @@ impl Renderer<'_> {
 
     pub fn component(&self, screen: u16, node: &Node, cx: &mut Context<Board>) -> AnyElement {
         let kit = self.skin.unwrap_or_else(|| self.theme.into());
+        let available = match node.component.binding() {
+            Some(Binding::Records(DataSet::Native(id))) => self.native.source(id).is_some(),
+            Some(Binding::Trigger(Action::Native { source, action })) => {
+                self.native.action(source, action)
+            }
+            _ => true,
+        };
+        if !available {
+            return kit
+                .notice(
+                    format!(
+                        "{}: native binding unavailable on this connection.",
+                        node.component.label()
+                    ),
+                    Tone::Warning,
+                )
+                .into_any_element();
+        }
         let id = node.id;
         let surface = self.surface;
         let element =
@@ -454,8 +539,8 @@ impl Renderer<'_> {
                 }
                 kit.progress(
                     label.clone(),
-                    self.projection.count(*source, Filter::Done),
-                    self.projection.rows(*source).len(),
+                    self.rows(*source).iter().filter(|row| row.done).count(),
+                    self.rows(*source).len(),
                 )
                 .into_any_element()
             }
@@ -499,7 +584,6 @@ impl Renderer<'_> {
                 let state = self.view.records.get(&(screen, source));
                 let filter = state.map_or(Filter::All, |state| state.filter);
                 let items: Vec<_> = self
-                    .projection
                     .rows(source)
                     .iter()
                     .filter(|row| filter.includes(row))
@@ -534,7 +618,9 @@ impl Renderer<'_> {
                         kit.record_row(
                             element(&format!("record-{row_id}")),
                             row.title.clone(),
-                            caption.label(source),
+                            row.status
+                                .as_deref()
+                                .unwrap_or_else(|| caption.label(source)),
                             if row.done {
                                 Tone::Success
                             } else if row.urgent {
@@ -566,7 +652,7 @@ impl Renderer<'_> {
                         .child(kit.secondary("No record is available."))
                         .into_any_element();
                 }
-                let Some(row) = self.view.record(screen, *source, self.projection) else {
+                let Some(row) = self.view.record(screen, *source, self.rows(*source)) else {
                     return panel
                         .child(kit.heading("No record selected"))
                         .child(kit.secondary("Choose a row to see its details."))
@@ -607,7 +693,7 @@ impl Renderer<'_> {
                 }
                 let selected = action
                     .source()
-                    .and_then(|source| self.view.record(screen, source, self.projection));
+                    .and_then(|source| self.view.record(screen, source, self.rows(source)));
                 let command = match (surface, selected) {
                     (Surface::Live(layout), Some(record)) if !record.done => Some(RecordCommand {
                         layout,
@@ -684,7 +770,7 @@ impl Renderer<'_> {
                                 board.send_lab(revision, LabWrite::Invoke(id), cx);
                             }
                         }
-                        Action::AssignIncident | Action::ApproveRequest => {
+                        Action::AssignIncident | Action::ApproveRequest | Action::Native { .. } => {
                             if let Some(command) = command {
                                 board.request_record(command, cx);
                             }
@@ -717,9 +803,13 @@ mod tests {
         interface.screen_mut(screen).unwrap().sections.swap(2, 3);
         view.adopt(&interface);
         assert_eq!(
-            view.record(screen, DataSet::Incidents, &Projection::example())
-                .unwrap()
-                .id,
+            view.record(
+                screen,
+                DataSet::Incidents,
+                Projection::example().rows(DataSet::Incidents)
+            )
+            .unwrap()
+            .id,
             2
         );
         assert_eq!(
@@ -727,8 +817,12 @@ mod tests {
             Filter::Done
         );
         assert!(
-            view.record(screen, DataSet::Inventory, &Projection::example())
-                .is_none()
+            view.record(
+                screen,
+                DataSet::Inventory,
+                Projection::example().rows(DataSet::Inventory)
+            )
+            .is_none()
         );
     }
 }

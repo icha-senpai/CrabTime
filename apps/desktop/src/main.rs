@@ -122,6 +122,7 @@ fn main() {
                 updates,
                 diagnostics_folder,
                 picture_picker: None,
+                schema_editor: None,
             },
         );
     });

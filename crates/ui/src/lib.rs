@@ -76,6 +76,7 @@ pub struct Options {
     pub updates: Option<updates::UpdateBackend>,
     pub diagnostics_folder: Option<PathBuf>,
     pub picture_picker: Option<PicturePicker>,
+    pub schema_editor: Option<fn()>,
 }
 
 pub fn open(
@@ -85,6 +86,7 @@ pub fn open(
 ) {
     blog::bind_keys(cx);
     lab::bind_keys(cx);
+    lab::horizon::load_fonts(cx);
     let listen = options
         .navigation
         .as_ref()
@@ -142,6 +144,7 @@ struct Board {
     update_panel: Option<Entity<updates::UpdatePanel>>,
     diagnostics_folder: Option<PathBuf>,
     picture_picker: Option<PicturePicker>,
+    schema_editor: Option<fn()>,
     presence_task: Option<Task<()>>,
     peer_cursors: Vec<Peer>,
     cursor_sent: Option<(u128, u64, usize)>,
@@ -166,6 +169,7 @@ impl Board {
             updates,
             diagnostics_folder,
             picture_picker,
+            schema_editor,
         } = options;
 
         let update_panel = updates.map(|backend| {
@@ -235,6 +239,7 @@ impl Board {
             update_panel,
             diagnostics_folder,
             picture_picker,
+            schema_editor,
             presence_task: None,
             peer_cursors: Vec::new(),
             cursor_sent: None,
@@ -307,6 +312,7 @@ impl Board {
             || update.cursors.is_some()
             || update.lab.is_some()
             || update.workbench.is_some()
+            || update.native.is_some()
             || update.shared.is_some()
             || !update.events.is_empty();
         for event in update.events {
@@ -435,6 +441,9 @@ impl Board {
         }
         if let Some(shared) = update.shared {
             self.dynamic_lab.shared.observe(shared);
+        }
+        if let Some(native) = update.native {
+            self.dynamic_lab.observe_native(native);
         }
         self.sync_draft(false, cx);
         if redraw {

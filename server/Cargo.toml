@@ -7,6 +7,12 @@ publish.workspace = true
 [lib]
 crate-type = ["cdylib"]
 
+[features]
+browser-schema = []
+equipment-v1 = []
+equipment-v2 = []
+equipment-migration = ["equipment-v2"]
+
 [dependencies]
 crabtime-domain.workspace = true
 spacetimedb.workspace = true

@@ -16,8 +16,9 @@ pub use crabtime_module_bindings::{DraftCursor, DraftHeader, PublishedPost};
 pub use draft_feed::Draft;
 use draft_feed::DraftFeed;
 pub use lab::{
-    LabUpdate, LabWrite, LabWriteError, SharedDraftView, SharedUpdate, SharedWrite, WorkbenchRows,
-    WorkbenchUpdate, collaborator_identity,
+    LabNativeRecord, LabNativeSource, LabUpdate, LabWrite, LabWriteError, NativeRows, NativeUpdate,
+    SharedDraftView, SharedUpdate, SharedWrite, WorkbenchRows, WorkbenchUpdate,
+    collaborator_identity,
 };
 use spacetimedb_sdk::{DbContext, NextReconnect, Table, TableWithPrimaryKey};
 use std::cell::Cell;
@@ -91,6 +92,7 @@ pub struct Update {
     pub cursors: Option<Vec<Peer>>,
     pub lab: Option<LabUpdate>,
     pub workbench: Option<WorkbenchUpdate>,
+    pub native: Option<NativeUpdate>,
     pub shared: Option<SharedUpdate>,
     pub ended: bool,
 }
@@ -112,6 +114,7 @@ pub struct Client {
     draft_feed: DraftFeed,
     lab: lab::Feed,
     workbench: lab::Feed,
+    native: lab::Feed,
     shared: lab::Feed,
     prepared_catalog: Cell<bool>,
     rows_ready: Cell<bool>,
@@ -127,6 +130,7 @@ impl Client {
         let draft_feed = DraftFeed::default();
         let lab = lab::Feed::default();
         let workbench = lab::Feed::default();
+        let native = lab::Feed::default();
         let shared = lab::Feed::default();
         let with_editor = token.is_some();
         let bearer = Arc::new(token.clone().map(OnceLock::from).unwrap_or_default());
@@ -153,6 +157,7 @@ impl Client {
                 let catalog = draft_feed.catalog.clone();
                 let lab = lab.clone();
                 let workbench = workbench.clone();
+                let native = native.clone();
                 let shared = shared.clone();
                 move |conn, identity, token| {
                     // With a supplied bearer, the browser callback may return only the
@@ -269,6 +274,7 @@ impl Client {
                         .subscribe();
                     lab.subscribe(conn);
                     workbench.subscribe_workbench(conn);
+                    native.subscribe_native(conn);
                     shared.subscribe_shared(conn);
                 }
             })
@@ -284,10 +290,12 @@ impl Client {
                 let emit = emit.clone();
                 let lab = lab.clone();
                 let workbench = workbench.clone();
+                let native = native.clone();
                 let shared = shared.clone();
                 move |_, _, next| {
                     lab.unavailable();
                     workbench.unavailable();
+                    native.unavailable();
                     shared.unavailable();
                     report_loss(&emit, next, "Connection rejected");
                 }
@@ -296,10 +304,12 @@ impl Client {
                 let emit = emit.clone();
                 let lab = lab.clone();
                 let workbench = workbench.clone();
+                let native = native.clone();
                 let shared = shared.clone();
                 move |_, _, next| {
                     lab.unavailable();
                     workbench.unavailable();
+                    native.unavailable();
                     shared.unavailable();
                     report_loss(&emit, next, "Connection ended");
                 }
@@ -336,6 +346,7 @@ impl Client {
             draft_feed,
             lab,
             workbench,
+            native,
             shared,
             prepared_catalog: Cell::new(false),
             rows_ready: Cell::new(false),
@@ -399,12 +410,14 @@ impl Client {
             });
             let lab = self.lab.take(&self.conn);
             let workbench = self.workbench.take_workbench(&self.conn);
+            let native = self.native.take_native(&self.conn);
             let shared = self.shared.take_shared(&self.conn);
             if ended
                 || rows.is_some()
                 || cursors.is_some()
                 || lab.is_some()
                 || workbench.is_some()
+                || native.is_some()
                 || shared.is_some()
                 || !events.is_empty()
             {
@@ -414,6 +427,7 @@ impl Client {
                     cursors,
                     lab,
                     workbench,
+                    native,
                     shared,
                     ended,
                 };

@@ -92,6 +92,7 @@ pub(crate) fn publish(
         return Err("Dynamic Lab revision changed; review the current revision".into());
     }
     let interface = Interface::decode(&definition)?;
+    crate::native_lab::validate(&interface)?;
     if interface.version == KIT_VERSION {
         crate::workbench::seed(ctx);
     }

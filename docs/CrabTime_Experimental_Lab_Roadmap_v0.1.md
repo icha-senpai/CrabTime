@@ -11,11 +11,13 @@
 
 ## 1. Vision
 
-CrabTime should evolve from a collaborative publishing journal into an experimental laboratory for alternative networked application architectures. Its purpose is to prove individual technologies, discover their limits, and produce reusable patterns before they become part of CrabStack.
+**Build and customize CrabTime from inside CrabTime.** The goal is for people and invited agents to create lasting features in the CrabTime they use every day: change its screens, navigation, and appearance; define native SpaceTimeDB tables; and build workflows with reviewed, authorized actions. Open the same app tomorrow and the feature, its configuration, and the records it created should still be there.
+
+That includes the Builder itself: eventually it should be possible to rearrange its workspace or add a panel using the same tools it provides. Keep a recovery path outside editable layouts so a broken Builder can be restored. Restoring a layout should not undo records or roll back the database schema.
 
 **CrabTime proves that the technology works. CrabStack packages the proven technology into a platform other developers can use.**
 
-Rather than building a second general-purpose CMS or overwhelming the existing journal with unrelated features, CrabTime should retain its journal as a working reference application and introduce independent experimental modules under a **Lab** workspace. Each experiment should answer a specific technical question.
+The journal remains a working reference app. The **Lab** can stay a collection of isolated demos today: each experiment answers a specific technical question without putting the journal’s data at risk. The demos are steps toward lasting features in CrabTime, not a claim that the everyday app is already self-editable.
 
 The long-term objective is a reusable, GPU-accelerated native application runtime with server-defined interfaces, relational application state, locally responsive interaction, and first-class AI integration. CrabTime is the place to test individual pieces of that vision without prematurely committing CrabStack to unstable APIs.
 
@@ -332,4 +334,4 @@ Do not implement the entire roadmap in one change. No destructive schema publica
 
 ---
 
-**End state:** CrabTime becomes an experimental proving ground for native, reactive, AI-accessible applications. CrabStack is the portable, maintainable platform extracted from its proven architecture.
+**End state:** People and invited agents build and maintain lasting features in CrabTime from within CrabTime, including customizing the Builder itself. The Lab remains the proving ground, and CrabStack packages the reusable pieces for other developers.

@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CrabTime · Native schema</title>
+<link rel="stylesheet" href="/schema/editor.css">
+<script src="/schema/editor.js" type="module"></script>
+<main>
+  <header>
+    <p class="eyebrow">CRABTIME LAB · DISPOSABLE DATABASE</p>
+    <h1>Native schema</h1>
+    <p>Design a real SpaceTimeDB table, review the Rust, then apply it. Keep the Builder open in another tab.</p>
+    <a href="/#/lab" target="_blank" rel="noopener">Open CrabTime Lab</a>
+  </header>
+  <p id="message" role="status" aria-live="polite"></p>
+  <form id="unlock" hidden>
+    <label>Publisher code <input type="password" name="code" required autocomplete="off"></label>
+    <button>Unlock publisher</button>
+  </form>
+  <div id="workspace" hidden>
+    <section>
+      <h2>Builder session</h2>
+      <p>Open a Lab-admin Builder session before editing a layout. It can publish layouts, not database modules.</p>
+      <button type="button" id="builder">Enable Builder publishing</button>
+      <a id="builder-link" href="/#/lab" target="_blank" rel="noopener" hidden>Open authorized Builder tab</a>
+    </section>
+    <form id="create">
+      <h2>Create a table</h2>
+      <label>Table identifier <input name="name" pattern="[a-z][a-z0-9_]{0,23}" required placeholder="camera_gear"></label>
+      <label>Builder display name <input name="label" required maxlength="48" placeholder="Camera gear"></label>
+      <p>SpaceTimeDB stores this as <code>studio_&lt;identifier&gt;</code>, with an ID and revision. Choose one title, detail, and stock field. Stock supplies the <strong>Use one unit</strong> action.</p>
+      <div id="fields"></div>
+      <button id="field" type="button">Add field</button>
+      <button>Build review</button>
+    </form>
+    <section>
+      <h2>Installed tables</h2>
+      <div id="tables"></div>
+      <form id="widen" hidden>
+        <label>Unsigned 32-bit field <select name="field"></select></label>
+        <button>Review widening to u64</button>
+      </form>
+      <form id="row" hidden>
+        <h3>Add a row</h3>
+        <div id="values"></div>
+        <button>Add row</button>
+      </form>
+    </section>
+    <section id="review" hidden>
+      <h2>Review module update</h2>
+      <p id="summary"></p>
+      <details open><summary>Generated table and action</summary><pre id="rust"></pre></details>
+      <details open id="migration" hidden><summary>Data-preserving Rust migration</summary><pre id="copy"></pre></details>
+      <button id="apply" type="button">Apply reviewed module</button>
+      <button id="cancel" type="button">Discard review</button>
+    </section>
+  </div>
+</main>
+</html>

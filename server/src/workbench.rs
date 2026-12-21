@@ -171,6 +171,9 @@ pub fn apply_lab_record(
             stock_key.update(stock);
             key.update(row);
         }
+        Action::Native { source, action } => {
+            crate::native_lab::apply(ctx, source, action, record_id, record_revision)?;
+        }
         _ => return Err("Node has no record action".into()),
     }
     Ok(())

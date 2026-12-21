@@ -1,16 +1,19 @@
 use crate::{Board, CRAB_MARK, DATABASE, Route};
 use crabtime_domain::lab::{Action, Interface, KIT_VERSION, Theme, Tone, example};
-use crabtime_stdb_client::{LabUpdate, LabWrite, LabWriteError, WorkbenchUpdate};
+use crabtime_stdb_client::{LabUpdate, LabWrite, LabWriteError, NativeUpdate, WorkbenchUpdate};
 use gpui::{App, Context, Div, KeyBinding, Window, actions, div, point, prelude::*, px, rgb, svg};
 use std::collections::VecDeque;
 
 mod appearance;
+pub(crate) mod horizon;
 mod kit;
 mod render;
 mod shared;
 mod workbench;
 use kit::Tokens;
-use render::{Condition, Projection, RecordCommand, Renderer, Surface, ViewState};
+use render::{
+    Condition, NativeProjection, Projection, RecordCommand, Renderer, Surface, ViewState,
+};
 use workbench::Workbench;
 
 actions!(crabtime_lab, [NextControl, PreviousControl]);
@@ -30,15 +33,17 @@ pub(crate) enum Tab {
     Gallery,
     Compose,
     Shared,
+    Horizon,
 }
 
 impl Tab {
-    pub const ALL: [(&'static str, &'static str, Self); 5] = [
+    pub const ALL: [(&'static str, &'static str, Self); 6] = [
         ("lab-dynamic", "Workspace", Self::Published),
         ("lab-gallery", "Components", Self::Gallery),
         ("lab-compose", "Builder", Self::Compose),
         ("lab-shared", "Shared draft", Self::Shared),
         ("lab-original", "Sandbox", Self::Original),
+        ("lab-horizon-os", "Horizon OS", Self::Horizon),
     ];
 }
 
@@ -52,7 +57,9 @@ pub(crate) struct DynamicLab {
     published_view: ViewState,
     workbench: Workbench,
     pub(crate) shared: shared::SharedBuilder,
+    horizon: horizon::Portal,
     projection: Projection,
+    native: NativeProjection,
     workflow_ready: bool,
     operator: bool,
     confirmation: Option<RecordCommand>,
@@ -148,9 +155,17 @@ impl DynamicLab {
         }
     }
 
+    pub fn observe_native(&mut self, update: NativeUpdate) {
+        self.native = match update {
+            NativeUpdate::Unavailable => NativeProjection::default(),
+            NativeUpdate::Snapshot(rows) => rows.into(),
+        };
+    }
+
     pub fn connection_lost(&mut self) {
         self.ready = false;
         self.workflow_ready = false;
+        self.native = NativeProjection::default();
         self.confirmation = None;
         self.workbench.interrupt_publication();
         self.shared.disconnected();
@@ -331,20 +346,26 @@ impl Board {
                         el.overflow_y_scroll().track_scroll(&self.scroll)
                     })
                     .when(split_builder, |el| el.overflow_hidden())
-                    .px(pad)
-                    .py(px(if compact { 14. } else { 20. }))
+                    .when(self.dynamic_lab.tab != Tab::Horizon, |el| {
+                        el.px(pad).py(px(if compact { 14. } else { 20. }))
+                    })
                     .child(
                         div()
                             .w_full()
-                            .max_w(px(1400.))
+                            .when(self.dynamic_lab.tab != Tab::Horizon, |el| {
+                                el.max_w(px(1400.))
+                            })
                             .mx_auto()
                             .flex()
                             .flex_col()
                             .gap_4()
                             .when(split_builder, |el| el.h_full().min_h(px(0.)))
-                            .when(!self.live && !self.notice.is_empty(), |el| {
-                                el.child(kit.notice(self.notice.clone(), Tone::Warning))
-                            })
+                            .when(
+                                !self.live
+                                    && !self.notice.is_empty()
+                                    && self.dynamic_lab.tab != Tab::Horizon,
+                                |el| el.child(kit.notice(self.notice.clone(), Tone::Warning)),
+                            )
                             .child(match self.dynamic_lab.tab {
                                 Tab::Original => self.render_original_lab(cx).into_any_element(),
                                 Tab::Published => self.render_dynamic_lab(cx).into_any_element(),
@@ -355,6 +376,7 @@ impl Board {
                                     self.render_lab_compose(wide, cx).into_any_element()
                                 }
                                 Tab::Shared => self.render_shared_builder(cx).into_any_element(),
+                                Tab::Horizon => self.render_horizon(window, cx).into_any_element(),
                             }),
                     ),
             )
@@ -519,6 +541,7 @@ impl Board {
                     skin: lab.appearance.tokens(),
                     view: &lab.published_view,
                     projection: &lab.projection,
+                    native: &lab.native,
                     condition: if lab.workflow_ready {
                         Condition::Normal
                     } else {
