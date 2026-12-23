@@ -46,6 +46,8 @@ The publisher starts its own **disposable, loopback-only** database and never to
 
 ## Guides
 
+- [Build targets and feature implementation](docs/build-and-extend.md)
+- [Lab implementation map and remaining roadmap](docs/lab-implementation.md)
 - [Studio, publishing, and editor permissions](docs/blog.md)
 - [Signed Dev releases, CrabTime Setup, and updates](docs/releases.md)
 - [Local Windows crash diagnostics](docs/diagnostics.md)

@@ -1,6 +1,15 @@
 # Validation
 
-The measurements below are for the original counter and notes POC, before the blog editor was added. For the current workflow see [CrabTime Journal](blog.md).
+The counter/notes measurements below are historical, from before the blog editor was added. For the current workflows see [CrabTime Journal](blog.md) and [Build and extend CrabTime](build-and-extend.md).
+
+## Build and Lab recheck
+
+December 21, 2026, checkout `8ed93d7`, Windows MSVC and the pinned toolchain:
+
+- Locked offline release builds completed for Windows desktop, browser WASM, and baseline module WASM. `wasm-bindgen` 0.2.130 emitted the browser JS and WASM files. Separate WASM checks passed for `equipment-v1`, `equipment-v2`, `equipment-migration`, and `browser-schema` (empty registry without generated input).
+- `cargo test --locked --offline --workspace` passed 82 Rust tests. The four tests that require a database stayed ignored in that run. The Python schema suite passed three tests; it checks validation, the review/apply boundary with mocked build/publish, and the generated widening migration.
+- All four ignored Lab tests passed separately on disposable, loopback-only SpaceTimeDB 2.19.0 databases: Dynamic Lab revisions and permissions, workbench conflicts and rollback, scoped shared-draft review/publication, and the native Equipment handoff. The Equipment run checked rejection of the incompatible update without a migration, preserved all fields across the custom widening, and verified native SDK reconnect without rebuilding the clients. See the [feature map](build-and-extend.md#where-a-feature-belongs) for the launchers and walkthroughs.
+- This recheck did not open the GUI or browser, run the browser schema publishing UI, sign an installer, or publish to the existing journal. Runtime and benchmark results farther down describe earlier, separate runs.
 
 ## GPUI journal recheck
 
