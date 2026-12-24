@@ -1,5 +1,8 @@
 # Component gallery and application workbench
 
+This guide covers today's Lab. For the planned activity-based environment,
+see the [Workbench design](workbench-design.md) and [implementation roadmap](workbench-roadmap.md).
+
 CrabTime Lab uses one Rust/GPUI renderer for the gallery, unpublished previews, and published interfaces. The original journal and V1 counter demo are still available. No new dependencies, browser widget implementation, or separate application server are required.
 
 For a human and a coding agent editing the same draft, see [Shared draft with an agent](agent-workbench.md).

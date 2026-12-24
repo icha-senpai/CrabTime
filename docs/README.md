@@ -32,6 +32,8 @@ to publish a module, change the shared Journal or activate a release.
 | --- | --- | --- |
 | [Project vision](project-vision.md) | Approved direction | What should CrabTime become, and what would prove it? |
 | [Development principles](development-principles.md) | Approved direction | What should a new feature own and how should it integrate? |
+| [Workbench design](workbench-design.md) | Approved direction | How should the creative environment, activities, commands and writing experience fit together? |
+| [Workbench roadmap](workbench-roadmap.md) | Approved direction | In what order should we build the ten phases, preserve existing work and verify each change? |
 | [Lab implementation map](lab-implementation.md) | Partial, by area | Which parts of the original plans exist, and what remains? |
 | [Portable modules](portable-modules.md) | Approved direction | How could Studio serve both Journal and a future Horizon 2 Databank? |
 | [Component library and themes](component-library.md) | Approved direction | How could a Horizon card become a reusable, editable Builder preset? |

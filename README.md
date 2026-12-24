@@ -53,6 +53,7 @@ The publisher starts its own **disposable, loopback-only** database and never to
 
 - [Build targets and feature implementation](docs/build-and-extend.md)
 - [App ownership and interactive layout presentations](docs/app-architecture.md)
+- [CrabTime Workbench design](docs/workbench-design.md) · [Ten-phase implementation roadmap](docs/workbench-roadmap.md) · [Current Lab guide](docs/ui-workbench.md)
 - [Portable modules roadmap: Studio to Horizon 2 Databank](docs/portable-modules.md)
 - [Component library and themes roadmap: Horizon OS](docs/component-library.md)
 - [Inspect layouts, Studio and Horizon](docs/verification.md#verify-a-layout) · [Source analysis](docs/verification.md#source-dependency-analysis) · [Screenshot comparisons](docs/verification.md#automated-screenshot-comparisons) · [Publication gates](docs/verification.md#enforced-publication-gates)
