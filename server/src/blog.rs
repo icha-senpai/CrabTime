@@ -1,5 +1,5 @@
 use crate::ModuleEnvAccess;
-use crabtime_domain::blog::{Document, DraftPatch, title};
+use crabtime_domain::blog::{Block, Document, DraftPatch, MAX_IMAGE_BYTES, title};
 use spacetimedb::{
     ConnectionId, Identity, Query, ReducerContext, Table, Timestamp, ViewContext, reducer, table,
     view,
@@ -198,6 +198,19 @@ fn require_editor(ctx: &ReducerContext) -> Result<(), &'static str> {
     Ok(())
 }
 
+// Enforce the picker contract on direct SDK calls too. Keep legacy documents
+// readable; an unrelated patch need not re-upload an existing attachment.
+fn check_attachment(block: &Block) -> Result<(), &'static str> {
+    if block
+        .image
+        .as_ref()
+        .is_some_and(|img| img.bytes.len() > MAX_IMAGE_BYTES as usize)
+    {
+        return Err("Choose an image no larger than 2 MiB.");
+    }
+    Ok(())
+}
+
 #[reducer]
 pub fn write_post(
     ctx: &ReducerContext,
@@ -211,15 +224,16 @@ pub fn write_post(
     if id == 0 {
         return Err("Invalid post ID".into());
     }
-    let title = title(&title_text)?;
-    let body = Document::decode(&document)?;
-    if publish && (title.is_empty() || !body.has_content()) {
-        return Err("Give the post a title and some content before publishing".into());
-    }
     let key = ctx.db.blog_draft().id();
     let previous = key.find(id);
     if previous.as_ref().map_or(0, |row| row.revision) != expected_revision {
         return Err("This draft changed elsewhere. Open the saved draft before retrying.".into());
+    }
+    let title = title(&title_text)?;
+    let body = Document::decode(&document)?;
+    body.blocks.iter().try_for_each(check_attachment)?;
+    if publish && (title.is_empty() || !body.has_content()) {
+        return Err("Give the post a title and some content before publishing".into());
     }
     let revision = expected_revision
         .checked_add(1)
@@ -268,8 +282,16 @@ pub fn patch_draft(
     let draft = drafts
         .find(id)
         .ok_or("Save the draft before editing it together")?;
-    let patch = DraftPatch::decode(&changes)?;
     let saved_versions = versions.find(id);
+    // Reject impossible bases before parsing either document. Individual
+    // touched-block checks below still permit disjoint, older edits.
+    let snapshot = saved_versions
+        .as_ref()
+        .map_or(draft.revision, |v| v.snapshot_revision);
+    if !(snapshot..=draft.revision).contains(&base_revision) {
+        return Err(STALE.into());
+    }
+    let patch = DraftPatch::decode(&changes)?;
     let has_versions = saved_versions.is_some();
     let (draft, block_versions) = apply_patch(draft, saved_versions, base_revision, patch)?;
     index_draft(ctx, &draft);
@@ -281,6 +303,9 @@ pub fn patch_draft(
     }
     Ok(())
 }
+
+const STALE: &str =
+    "This draft changed elsewhere. Studio will check the saved version before retrying.";
 
 fn apply_patch(
     mut draft: BlogDraft,
@@ -295,8 +320,6 @@ fn apply_patch(
         title_revision: draft.revision,
         blocks: vec![draft.revision; body.blocks.len()],
     });
-    const STALE: &str =
-        "This draft changed elsewhere. Studio will check the saved version before retrying.";
     if base_revision < versions.snapshot_revision || base_revision > draft.revision {
         return Err(STALE);
     }
@@ -318,6 +341,7 @@ fn apply_patch(
         if *last_changed > base_revision {
             return Err(STALE);
         }
+        check_attachment(&replacement.block)?;
         *block = replacement.block;
         *last_changed = revision;
     }
@@ -461,7 +485,33 @@ pub fn leave_draft(ctx: &ReducerContext) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crabtime_domain::blog::{Block, BlockKind, BlockReplacement};
+    use crabtime_domain::blog::{BlockKind, BlockReplacement, ImageAttachment, ImageSide};
+
+    #[test]
+    fn direct_writes_share_the_picker_limit_and_oversize_patches_fail() {
+        let mut replacement = quote(0);
+        let mut bytes = vec![0; MAX_IMAGE_BYTES as usize];
+        bytes[..3].copy_from_slice(&[255, 216, 255]);
+        replacement.block.image = Some(ImageAttachment {
+            bytes: bytes.into(),
+            alt: "fixture".into(),
+            side: ImageSide::Left,
+            width_percent: 30,
+        });
+        assert!(check_attachment(&replacement.block).is_ok());
+        std::sync::Arc::make_mut(&mut replacement.block.image.as_mut().unwrap().bytes).push(0);
+        assert!(check_attachment(&replacement.block).is_err());
+        let result = apply_patch(
+            draft(),
+            None,
+            7,
+            DraftPatch {
+                title: Some("changed".into()),
+                blocks: vec![replacement],
+            },
+        );
+        assert_eq!(result.err(), Some("Choose an image no larger than 2 MiB."));
+    }
 
     fn draft() -> BlogDraft {
         BlogDraft {

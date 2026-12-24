@@ -1,6 +1,7 @@
 //! Activity shell over the existing Lab model. Nothing here creates a client
 //! or gives an authored button access to a workstation command.
 mod editing;
+mod experience;
 mod modules;
 mod panels;
 mod project;
@@ -68,9 +69,26 @@ enum Density {
     Comfortable,
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Debug, Serialize, Deserialize)]
+enum Appearance {
+    #[default]
+    Graphite,
+    Paper,
+    Contrast,
+}
+#[derive(Clone, Copy, Default, PartialEq, Debug, Serialize, Deserialize)]
+enum Guidance {
+    Guided,
+    #[default]
+    Standard,
+    Advanced,
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct Profile {
+    appearance: Appearance,
+    guidance: Guidance,
     density: Density,
     blue: bool,
     docks: BTreeMap<Activity, Dock>,
@@ -108,7 +126,7 @@ impl Profile {
         Ok(())
     }
     fn kit(&self) -> Tokens {
-        Tokens {
+        let mut kit = Tokens {
             canvas: 0x101216,
             surface: 0x171a20,
             inset: 0x20242c,
@@ -126,7 +144,30 @@ impl Profile {
                 Density::Comfortable => 16.,
             },
             ..Theme::Operations.into()
+        };
+        match self.appearance {
+            Appearance::Graphite => (),
+            Appearance::Paper => {
+                kit = Tokens {
+                    space: kit.space,
+                    ..Theme::Paper.into()
+                };
+                if self.blue {
+                    kit.accent = 0x164a88;
+                }
+            }
+            Appearance::Contrast => {
+                kit.canvas = 0;
+                kit.surface = 0x080808;
+                kit.inset = 0x191919;
+                kit.text = 0xffffff;
+                kit.muted = 0xeeeeee;
+                kit.border = 0xaaaaaa;
+                kit.accent = if self.blue { 0x68efff } else { 0xffe566 };
+                kit.on_accent = 0;
+            }
         }
+        kit
     }
 }
 
@@ -140,6 +181,12 @@ pub(super) struct Desk {
     open: bool,
     activity: Activity,
     back: Vec<(Activity, Option<EditSelection>)>,
+    forward: Vec<(Activity, Option<EditSelection>)>,
+    selection: Vec<u16>,
+    inline: Option<EditSelection>,
+    settings_section: usize,
+    experience: bool,
+    tabs: Vec<u16>,
     profile: Profile,
     slot: usize,
     focus: Option<FocusHandle>,
@@ -149,6 +196,7 @@ pub(super) struct Desk {
     cursor: usize,
     preview: bool,
     viewport: Option<u16>,
+    resizing_canvas: Option<(f32, u16)>,
     zoom: i8,
     solo: Option<Pane>,
     narrow: Option<Pane>,
@@ -176,6 +224,7 @@ pub(super) struct Desk {
     evidence: Vec<Run>,
     brief: bool,
     project_mode: bool,
+    run_origin: Option<Activity>,
     runtime: modules::Runtime,
     project: project::Tools,
     project_slot: usize,
@@ -219,11 +268,16 @@ impl Desk {
         self.session = self.session.wrapping_add(1);
         self.redo.clear();
         self.back.clear();
+        self.forward.clear();
+        self.selection.clear();
+        self.inline = None;
+        self.tabs.clear();
         self.recent.clear();
         self.evidence.clear();
         self.pending = None;
         self.pinned = None;
         self.project_mode = false;
+        self.run_origin = None;
         self.project = Default::default();
         self.project_dock = Default::default();
         self.project_dirty = false;
@@ -234,6 +288,7 @@ impl Desk {
         self.generation = self.generation.wrapping_add(1);
     }
     pub(super) fn record(&mut self, draft: Draft) {
+        self.selection.clear();
         if self.undo.len() >= 64 {
             self.undo.remove(0);
         }
@@ -303,6 +358,18 @@ enum Command {
     Form(modules::FormAction),
     Go(Activity),
     Back,
+    Forward,
+    Appearance(Appearance),
+    Guidance(Guidance),
+    SettingsSection(usize),
+    Experience,
+    EditText,
+    CancelText,
+    Cut,
+    Extend(EditSelection, bool),
+    SelectAll,
+    CloseTab(u16),
+    Group(Layout),
     Legacy(Tab),
     Journal,
     Palette(bool),
@@ -398,6 +465,13 @@ impl Workbench {
 }
 
 impl Lab {
+    fn sync_workbench_theme(&self, cx: &mut Context<Self>) {
+        let palette = self.desk().profile.kit().field_palette();
+        for field in [&self.command_query, &self.notes, &self.lab_label] {
+            field.update(cx, |field, cx| field.set_palette(palette, cx));
+        }
+        self.desk().runtime.apply_palette(palette, cx);
+    }
     pub(in crate::lab) fn open_live_project(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let Some(app) = self
             .dynamic_lab
@@ -464,6 +538,7 @@ impl Lab {
         desk.narrow = None;
         desk.activity = Activity::Home;
         desk.back.clear();
+        desk.forward.clear();
         self.dynamic_lab.workbench.choose_draft = false;
         if let Some(d) = self.dynamic_lab.workbench.draft.as_ref() {
             let screen = d.screen;
@@ -472,6 +547,7 @@ impl Lab {
         }
         let desk = self.desk();
         window.focus(desk.focus.as_ref().unwrap(), cx);
+        self.sync_workbench_theme(cx);
         cx.notify();
     }
     fn goto(&mut self, next: Activity, remember: bool, cx: &mut Context<Self>) {
@@ -541,18 +617,23 @@ impl Lab {
         }
         let d = self.desk_mut();
         if remember && next != d.activity {
+            d.forward.clear();
             if d.back.len() >= 32 {
                 d.back.remove(0);
             }
             d.back.push((d.activity, selection));
         }
         d.activity = next;
+        d.inline = None;
+        d.selection.clear();
+        d.experience = false;
         d.flow_source = None;
         d.project_mode = false;
         d.solo = None;
         d.narrow = None;
         d.configure = None;
         d.drag = None;
+        d.resizing_canvas = None;
         d.preview = false;
         d.review = None;
         d.report_only = false;
@@ -570,6 +651,21 @@ impl Lab {
         let bench = &self.dynamic_lab.workbench;
         let d = self.desk();
         match command {
+            Command::Module(
+                modules::Edit::Field(_) | modules::Edit::Blank | modules::Edit::NewFlow(_),
+            ) if !d.runtime.has_name() => Some("Choose Enter a name first".into()),
+            Command::Undo(_)
+                if matches!(d.activity, Activity::Data | Activity::Logic)
+                    && bench.publication.is_sending() =>
+            {
+                Some("Waiting for publication".into())
+            }
+            Command::Undo(redo) if matches!(d.activity, Activity::Data | Activity::Logic) => {
+                d.runtime.history_block(*redo)
+            }
+            Command::Module(modules::Edit::RenameField(old, new)) if old == new => {
+                Some("Choose a different name".into())
+            }
             Command::Module(_) if bench.publication.is_sending() => {
                 Some("Waiting for publication".into())
             }
@@ -610,6 +706,23 @@ impl Lab {
             Command::Undo(false) if d.undo.is_empty() => Some("No edits to undo".into()),
             Command::Undo(true) if d.redo.is_empty() => Some("No edits to redo".into()),
             Command::Back if d.back.is_empty() => Some("No previous activity".into()),
+            Command::Forward if d.forward.is_empty() => Some("No next activity".into()),
+            Command::EditText
+                if bench
+                    .draft
+                    .as_ref()
+                    .is_none_or(|draft| draft.node.is_none() && draft.section.is_some()) =>
+            {
+                Some("Select a screen title or a component".into())
+            }
+            Command::Cut
+                if bench
+                    .draft
+                    .as_ref()
+                    .is_none_or(|draft| draft.section.is_none()) =>
+            {
+                Some("Select a section or component to cut".into())
+            }
             Command::Start(_) if bench.publication.is_sending() => {
                 Some("Waiting for publication".into())
             }
@@ -693,6 +806,11 @@ impl Lab {
         if !confirmed && self.desk().pending.is_some() && !matches!(cmd, Cancel) {
             return;
         }
+        if self.desk().inline.is_some() && !matches!(cmd, Rename | CancelText) {
+            self.desk_mut().note = "Press Enter to apply the label or Escape to cancel.".into();
+            cx.notify();
+            return;
+        }
         if (confirmed || matches!(cmd, Cancel))
             && let Some(focus) = self.desk_mut().dialog_origin.take()
         {
@@ -714,6 +832,15 @@ impl Lab {
         }
         self.desk_mut().note.clear();
         self.desk_mut().configure = None;
+        // A hidden name/text editor must not keep intercepting the next
+        // workspace's keys, including after assistive activation.
+        if matches!(
+            cmd,
+            Go(_) | Pick(_) | Back | Forward | SettingsSection(_) | Start(_)
+        ) && let Some(focus) = &self.desk().focus
+        {
+            window.focus(focus, cx);
+        }
         if matches!(
             cmd,
             Add(_) | Duplicate | Paste | Undo(_) | Remove | Section | Screen
@@ -731,12 +858,12 @@ impl Lab {
                     | Publish
                     | Import(_)
                     | Module(
-                        modules::Edit::Start(_)
-                            | modules::Edit::Detach(_)
+                        modules::Edit::Detach(_)
+                            | modules::Edit::RenameField(..)
                             | modules::Edit::ApplyDock
                             | modules::Edit::Install(_)
                     )
-                    | Form(modules::FormAction::Run(_))
+                    | Form(modules::FormAction::Run(_) | modules::FormAction::Reload(..))
             ) || matches!(cmd, SaveBrief | DiscardBrief)
                 || matches!(
                     cmd,
@@ -747,7 +874,8 @@ impl Lab {
                             | project::Operation::DiscardTools
                     )
                 )
-                || matches!(cmd, Start(_)) && self.dynamic_lab.workbench.draft.is_some())
+                || matches!(cmd, Start(_) | Module(modules::Edit::Start(_)))
+                    && self.dynamic_lab.workbench.draft.is_some())
         {
             let d = self.desk_mut();
             d.pending = Some(cmd);
@@ -761,13 +889,48 @@ impl Lab {
             window.focus(&handles[1], cx);
             return;
         }
+        let theme_changed = matches!(cmd, Appearance(_) | Profile(_) | Restore | Reset | Accent);
         match cmd {
+            Undo(redo) if matches!(self.desk().activity, Activity::Data | Activity::Logic) => {
+                self.edit_module(
+                    if redo {
+                        modules::Edit::Redo
+                    } else {
+                        modules::Edit::Undo
+                    },
+                    window,
+                    cx,
+                );
+            }
             Cancel | Confirm => {
                 self.desk_mut().pending = None;
                 self.desk_mut().configure = None;
                 self.desk_mut().imported = None;
             }
             Go(a) => self.goto(a, true, cx),
+            Appearance(mode) => {
+                self.desk_mut().profile.appearance = mode;
+                self.desk_mut().store(cx);
+            }
+            Guidance(mode) => {
+                self.desk_mut().profile.guidance = mode;
+                self.desk_mut().store(cx);
+            }
+            SettingsSection(i) => {
+                self.goto(Activity::Settings, true, cx);
+                self.desk_mut().settings_section = i;
+            }
+            Experience => self.desk_mut().experience = !self.desk().experience,
+            EditText => self.begin_text(window, cx),
+            CancelText => {
+                self.sync_lab_label(cx);
+                self.end_text(window, cx);
+            }
+            Rename => self.apply_text(window, cx),
+            Extend(target, range) => self.extend_selection(target, range, cx),
+            SelectAll => self.select_siblings(cx),
+            Group(layout) => self.group_selection(layout, cx),
+            CloseTab(id) => self.close_screen_tab(id, cx),
             Brief => {
                 let open = !self.desk().brief;
                 self.desk_mut().brief = open;
@@ -817,6 +980,9 @@ impl Lab {
                 }
             }
             Context(s) => {
+                if !s.node.is_some_and(|id| self.desk().selection.contains(&id)) {
+                    self.desk_mut().selection.clear();
+                }
                 self.pick(s, cx);
                 self.desk_mut().configure = Some(Pane::Inspector);
             }
@@ -860,8 +1026,23 @@ impl Lab {
                 );
                 d.zoom = 0;
             }
-            Back => {
-                if let Some((a, selection)) = self.desk_mut().back.pop() {
+            Back | Forward => {
+                let current = (
+                    self.desk().activity,
+                    self.dynamic_lab
+                        .workbench
+                        .draft
+                        .as_ref()
+                        .map(Draft::selection),
+                );
+                let desk = self.desk_mut();
+                let (from, to) = if matches!(cmd, Back) {
+                    (&mut desk.back, &mut desk.forward)
+                } else {
+                    (&mut desk.forward, &mut desk.back)
+                };
+                if let Some((a, selection)) = from.pop() {
+                    to.push(current);
                     if let Some(s) = selection {
                         self.pick(s, cx);
                     }
@@ -950,6 +1131,15 @@ impl Lab {
                 }
             }
             Pick(s) => {
+                self.desk_mut().selection.clear();
+                if let Some(current) = self.dynamic_lab.workbench.draft.as_ref().map(|d| d.screen)
+                    && !self.desk().tabs.contains(&current)
+                {
+                    self.desk_mut().tabs.push(current);
+                }
+                if !self.desk().tabs.contains(&s.screen) {
+                    self.desk_mut().tabs.push(s.screen);
+                }
                 self.pick(s, cx);
                 if !matches!(
                     self.desk().activity,
@@ -1092,12 +1282,54 @@ impl Lab {
             }
             _ => self.edit_command(cmd, window, cx),
         }
+        if theme_changed {
+            self.sync_workbench_theme(cx);
+        }
     }
 }
 
 #[cfg(test)]
 mod profile_tests {
     use super::*;
+    #[test]
+    fn legacy_profiles_and_themes_preserve_contrast() {
+        let legacy: Profile = serde_json::from_str(r#"{"blue":true,"density":"Compact"}"#).unwrap();
+        assert_eq!(legacy.guidance, Guidance::Standard);
+        assert_eq!(legacy.appearance, Appearance::Graphite);
+        let luminance = |rgb: u32| {
+            let linear = |shift: u32| {
+                let v = ((rgb >> shift) & 255) as f64 / 255.;
+                if v <= 0.04045 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * linear(16) + 0.7152 * linear(8) + 0.0722 * linear(0)
+        };
+        for appearance in [
+            Appearance::Graphite,
+            Appearance::Paper,
+            Appearance::Contrast,
+        ] {
+            for blue in [false, true] {
+                let kit = Profile {
+                    appearance,
+                    blue,
+                    ..Default::default()
+                }
+                .kit();
+                for (fg, bg) in [
+                    (kit.text, kit.canvas),
+                    (kit.muted, kit.surface),
+                    (kit.on_accent, kit.accent),
+                ] {
+                    let (a, b) = (luminance(fg), luminance(bg));
+                    assert!((a.max(b) + 0.05) / (a.min(b) + 0.05) >= 4.5);
+                }
+            }
+        }
+    }
     #[test]
     fn activity_shortcuts_require_explicit_conflict_resolution() {
         let mut p = Profile::default();

@@ -1,5 +1,5 @@
 //! GPUI's browser canvas has no platform accessibility adapter. Export only
-//! the current Workbench controls and route activation through normal commands.
+//! the current controls and route activation through normal commands.
 use super::*;
 use std::cell::RefCell;
 use wasm_bindgen::prelude::*;
@@ -10,28 +10,35 @@ extern "C" {
     fn controls(json: &str, status: &str, activate: &JsValue) -> Result<(), JsValue>;
 }
 
-type Activate = Box<dyn Fn(&mut Lab, &mut Window, &mut Context<Lab>)>;
+type Activate<T> = Box<dyn Fn(&mut T, &mut Window, &mut Context<T>)>;
 
-#[derive(Default)]
-pub(super) struct Frame {
-    items: RefCell<Vec<(serde_json::Value, Activate)>>,
+pub(crate) struct Frame<T: 'static = Lab> {
+    items: RefCell<Vec<(serde_json::Value, Activate<T>)>>,
     pub status: RefCell<String>,
 }
 
-impl Frame {
+impl<T: 'static> Default for Frame<T> {
+    fn default() -> Self {
+        Self {
+            items: Default::default(),
+            status: Default::default(),
+        }
+    }
+}
+impl<T: 'static> Frame<T> {
     pub fn add(
         &self,
         label: &str,
         value: Option<String>,
         enabled: bool,
-        activate: impl Fn(&mut Lab, &mut Window, &mut Context<Lab>) + 'static,
+        activate: impl Fn(&mut T, &mut Window, &mut Context<T>) + 'static,
     ) {
         self.items.borrow_mut().push((
             serde_json::json!([label, value, enabled]),
             Box::new(activate),
         ));
     }
-    pub fn finish(&self, window: &Window, cx: &Context<Lab>) {
+    pub fn finish(&self, window: &Window, cx: &Context<T>) {
         let (items, actions): (Vec<_>, Vec<_>) = self.items.take().into_iter().unzip();
         let lab = cx.entity().downgrade();
         let mut app = window.to_async(cx);

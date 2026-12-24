@@ -12,10 +12,11 @@ import { setTimeout as delay } from "node:timers/promises";
 import assert from "node:assert/strict";
 
 const [web, wasm, out, mode = "ui", legacy] = process.argv.slice(2);
+const hive = mode === "hive" || mode === "storm";
 if (legacy && mode !== "hive") throw Error("Only hive accepts an optional legacy server WASM");
-if (!out || !["ui", "fanout", "latency", "access", "hive"].includes(mode))
+if (!out || !["ui", "fanout", "latency", "access", "hive", "storm", "ux"].includes(mode))
   throw Error(
-    "Usage: node scripts/probe-workbench.mjs WEB_DIR SERVER_WASM NEW_OUTPUT_DIR [ui|fanout|latency|access|hive] [LEGACY_WASM]",
+    "Usage: node scripts/probe-workbench.mjs WEB_DIR SERVER_WASM NEW_OUTPUT_DIR [ui|fanout|latency|access|hive|storm|ux] [LEGACY_WASM]",
   );
 const bin = join(process.env.LOCALAPPDATA, "SpacetimeDB/bin/2.19.0");
 const database = "crabtime-faq-test",
@@ -50,17 +51,16 @@ async function until(fn, label, timeout = 20000) {
   } while (Date.now() < end);
   throw Error(`Timeout: ${label}`);
 }
-const files =
-  mode === "hive"
-    ? null
-    : new Map(
-        await Promise.all(
-          ["index.html", "crabtime.js", "crabtime_bg.wasm"].map(async (name) => [
-            name,
-            await readFile(join(web, name)),
-          ]),
-        ),
-      );
+const files = hive
+  ? null
+  : new Map(
+      await Promise.all(
+        ["index.html", "crabtime.js", "crabtime_bg.wasm"].map(async (name) => [
+          name,
+          await readFile(join(web, name)),
+        ]),
+      ),
+    );
 const dir = await mkdtemp(join(tmpdir(), "crabtime-probe-"));
 const baseServer = createServer((req, res) => {
   const name = req.url.split("?")[0].slice(1) || "index.html";
@@ -666,16 +666,18 @@ async function ui(p) {
   await p.shot("keyboard");
   results.settingsRoles = await ax();
   await p.click(35, 59);
-  await p.click(509, 380);
+  await activate("Sample workspace");
+  await delay(200);
   await p.shot("design");
   await p.evaluate("window.nativeOpen=window.open;window.blocked=0;window.open=()=>{blocked++;return null};true");
-  await p.click(557, 99);
+  await activate("Open window");
+  await delay(200);
   await p.shot("blocked");
   results.popupCalls = await p.evaluate("window.open=window.nativeOpen;blocked");
   assert.equal(results.popupCalls, 1);
   assert(results.imeRoundTrip);
   assert(results.contexts.includes("webgl2"));
-  await p.click(557, 99);
+  await activate("Open window");
   await delay(1200);
   const targets = await p.cdp("Target.getTargets");
   results.windows = targets.targetInfos.filter((t) => t.type === "page").length;
@@ -700,22 +702,196 @@ async function ui(p) {
   console.log(results);
 }
 
+async function experience(p) {
+  const inventory = (results.surfaces = []);
+  async function capture(name) {
+    await delay(250);
+    await p.shot(name);
+    const { nodes } = await p.cdp("Accessibility.getFullAXTree");
+    const roles = nodes.filter((n) => !n.ignored).map((n) => n.role.value);
+    inventory.push({
+      name,
+      buttons: roles.filter((r) => r === "button").length,
+      fields: roles.filter((r) => r === "textbox").length,
+    });
+  }
+  const activate = async (label) => {
+    const ms = await p.evaluate(`(async()=>{
+      const b=[...document.querySelectorAll("#controls button")].find(b=>!b.disabled&&b.ariaLabel===${JSON.stringify(label)});
+      if(!b)return null;
+      const start=performance.now();
+      b.click();
+      await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+      return performance.now()-start;
+    })()`);
+    assert(ms !== null, `Missing enabled control: ${label}`);
+    (results.feedback ??= []).push({ label, ms });
+    await delay(120);
+  };
+  await p.cdp("Accessibility.enable");
+  await p.seen("module_update=0:1:32");
+  for (const label of [
+    "Workspace",
+    "Components",
+    "Builder",
+    "Shared draft",
+    "Sandbox",
+    "Horizon OS",
+    "Workspace",
+  ]) {
+    await activate(label);
+    await capture(`lab-${label.replaceAll(" ", "-")}`);
+  }
+  await activate("Open application");
+  await capture("live");
+  await activate("#1 · Open");
+  await p.cdp("Input.insertText", { text: "unsaved" });
+  await workflow(1, 0, 32);
+  await p.seen("module_update=0:1:33");
+  await capture("conflict");
+  await activate("Reload record…");
+  await activate("Cancel");
+  await activate("Reload record…");
+  await activate("Confirm");
+  assert(await p.evaluate(`document.querySelector('#controls [aria-label=Stock]')?.value==='998'`));
+  await activate("Discard form");
+  await activate("Exit application");
+  await activate("Workbench");
+  await capture("home");
+  await activate("Blank layout");
+  await activate("+ Text");
+  await capture("blank");
+  await activate("Home");
+  await activate("Inventory");
+  if (await p.evaluate(`!!document.querySelector('#controls button[aria-label="Confirm"]')`))
+    await activate("Confirm");
+  const has = (label) =>
+    p.evaluate(
+      `Array.from(document.querySelectorAll('#controls button')).some(b=>b.ariaLabel===${JSON.stringify(label)}&&!b.disabled)`,
+    );
+  for (const name of ["Design", "Data", "Logic", "Style", "Verify", "Monitor", "Publish", "Settings", "Design"]) {
+    await activate(name);
+    await capture(`desk-${name}`);
+    if (name === "Verify") {
+      await activate("Experience");
+      await capture("experience");
+    }
+    if (name === "Settings") {
+      await activate("Paper");
+      await capture("paper");
+      await activate("Contrast");
+      await capture("contrast");
+      await activate("Graphite");
+      await activate("Workspace");
+      await activate("Save arrangement");
+      await activate("Restore saved");
+    }
+    if (name === "Logic") {
+      await activate("Issue unit");
+      await activate("Branch graph");
+      await activate("Trace sample");
+      await activate("Next step");
+      await capture("workflow");
+    }
+    if (name === "Data") {
+      await activate("Enter a name");
+      await p.cdp("Input.insertText", { text: "Points" });
+      await delay(180);
+      await activate("Number");
+      assert(await has("Points"));
+      await activate("Undo module edit");
+      await activate("Stock");
+      assert(await has("Open Issue unit"));
+      await activate("Enter replacement name");
+      await p.cdp("Input.insertText", { text: "Quantity" });
+      await delay(200);
+      await activate("Rename Stock → Quantity…");
+      await activate("Confirm");
+      assert(await has("Quantity"));
+      await activate("Undo module edit");
+      assert(await has("Stock"));
+      await activate("Redo module edit");
+      assert(await has("Quantity"));
+      await activate("Undo module edit");
+    }
+  }
+  await activate("1   Issue one unit at a time. Stock cannot be negative.");
+  await p.key("F2", "F2", 113);
+  assert(await has("Cancel edit"), "F2 did not open the editor");
+  await capture("rename");
+  await p.cdp("Input.insertText", { text: "Warehouse" });
+  await p.key("Enter", "Enter", 13);
+  await delay(180);
+  assert(await has("1   Warehouse"), "F2 rename did not apply");
+  await p.key("d", "KeyD", 68, 2);
+  await p.key("a", "KeyA", 65, 2);
+  await capture("selection");
+  await activate("Grid");
+  await activate("Undo");
+  await activate("Redo");
+  await activate("Phone");
+  await capture("phone");
+  await activate("Fit");
+  await activate("Focus");
+  await capture("focus");
+  await activate("Restore panels");
+  await activate("Home");
+  await activate("Guided");
+  await capture("guided");
+  await activate("Resume design");
+  await activate("End guide");
+  await p.size(760, 670);
+  await capture("narrow");
+  await p.size();
+  await activate("Run application");
+  await capture("simulation");
+  await activate("Exit application");
+  await activate("Journal");
+  for (const [name, hash] of [
+    ["journal", "/"],
+    ["archive", "/archive"],
+    ["article", "/article/00000000000000000000000000000001"],
+    ["library", "/studio/library"],
+    ["studio", "/studio"],
+  ]) {
+    await p.evaluate(`location.hash=${JSON.stringify(hash)}`);
+    await capture(name);
+  }
+  await activate("New post");
+  await capture("studio-editor");
+  const ordered = results.feedback.map((v) => v.ms).sort((a, b) => a - b);
+  results.feedbackP95 = ordered[Math.ceil(ordered.length * 0.95) - 1];
+  assert(
+    inventory.every((screen) => screen.buttons > 0),
+    "A captured surface has no accessible buttons",
+  );
+}
+
 async function exercise(publish) {
   if (mode === "fanout") return fanout();
   const p = await page(0, operators[0]);
+  if (mode === "ux") return experience(p);
   await openApp(p, 1, 32);
   if (mode === "latency") return measure(p);
   if (mode === "access") return access(p, publish);
   return ui(p);
 }
 
+const activePeers = new Set();
 function hiveRelay() {
   results.users = [];
   return net.createServer((down) => {
     const i = results.users.length;
+    activePeers.add(down);
+    down.on("close", () => activePeers.delete(down));
     const meter = {
       user: i,
-      role: ["studio", "reader", "sandbox", "inventory", "verification"][Math.floor(i / 25)],
+      role:
+        i < 100
+          ? ["studio", "reader", "sandbox", "inventory"][Math.floor(i / 25)]
+          : mode === "storm" && i < 200
+            ? "reconnect"
+            : "verification",
       tx: 0,
       rx: 0,
     };
@@ -734,7 +910,11 @@ function hiveRelay() {
   });
 }
 
-async function swarm() {
+async function swarm(publish) {
+  const before = resources();
+  const env = { ...process.env };
+  delete env.CRABTIME_STORM;
+  if (mode === "storm") env.CRABTIME_STORM = "1";
   const child = spawn(
     "cargo",
     [
@@ -755,7 +935,7 @@ async function swarm() {
     ],
     {
       env: {
-        ...process.env,
+        ...env,
         CRABTIME_DATABASE: database,
         CRABTIME_SPACETIME_URI: endpoint,
         TOKIO_WORKER_THREADS: "2",
@@ -764,16 +944,42 @@ async function swarm() {
       windowsHide: true,
     },
   );
-  const done = once(child, "exit");
-  child.stdin.end(JSON.stringify(operators.map((o) => o.token)) + "\n" + admin.token + "\n");
+  const done = once(child, "close");
+  child.stdin.write(JSON.stringify(operators.map((o) => o.token)) + "\n" + admin.token + "\n");
+  if (mode !== "storm") child.stdin.end();
   let text = "";
-  child.stdout.on("data", (b) => (text += b));
+  child.stdout.on("data", (b) => {
+    text += b;
+    if (mode === "storm" && !results.cut && text.includes("CUT_ALL")) {
+      results.cut = activePeers.size;
+      for (const socket of activePeers) socket.destroy();
+    }
+    if (mode === "storm" && !results.revoked && text.includes("REVOKE_EDITOR")) {
+      try {
+        publish(true);
+        results.revoked = true;
+        child.stdin.end("revoked\n");
+      } catch {
+        child.stdin.end("failed\n");
+      }
+    }
+  });
   assert.equal((await done)[0], 0, "hive failed");
-  assert.equal(results.users.length, 101);
+  const after = resources();
+  results.cpuMs = after.cpuMs - before.cpuMs;
+  results.peakRss = after.peakRss;
+  if (mode === "storm") {
+    assert.equal(results.cut, 100);
+    assert(results.revoked);
+    results.recovery = text.match(/restored=100 drain_ms=\d+/)?.[0];
+    assert(results.recovery);
+    console.log(results.recovery);
+  }
+  assert.equal(results.users.length, mode === "storm" ? 201 : 101);
   results.summary = text.match(/hive users=.*/)?.[0];
   assert(results.summary);
   console.log(results.summary);
-  for (const role of ["studio", "reader", "sandbox", "inventory"]) {
+  for (const role of new Set(results.users.slice(0, -1).map((r) => r.role))) {
     const rows = results.users.filter((r) => r.role === role);
     console.log(role, ...["tx", "rx"].map((k) => rows.reduce((n, r) => n + r[k], 0)));
   }
@@ -785,7 +991,7 @@ try {
   // previously running database, even if its name happens to match.
   const reservation = createServer();
   await listen(reservation, 49524);
-  await listen(mode === "hive" ? hiveRelay() : relay(upstream), port);
+  await listen(hive ? hiveRelay() : relay(upstream), port);
   await new Promise((r) => reservation.close(r));
   server = run(join(bin, "spacetimedb-standalone.exe"), [
     "start",
@@ -813,7 +1019,7 @@ try {
   ]);
   const identity = async () => (await fetch(`${upstream}/v1/identity`, { method: "POST" })).json();
   admin = await identity();
-  operators = await Promise.all(Array.from({ length: mode === "hive" ? 100 : 12 }, identity));
+  operators = await Promise.all(Array.from({ length: hive ? 100 : 12 }, identity));
   const config = join(dir, "cli.toml");
   await writeFile(config, `spacetimedb_token = ${JSON.stringify(admin.token)}\n`, { mode: 0o600 });
   const publish = (revoke = false, binary = wasm) => {
@@ -827,9 +1033,10 @@ try {
     };
     delete env.CRABTIME_BLOG_ADMIN;
     delete env.CRABTIME_BLOG_EDITORS;
-    if (mode === "hive") {
+    if (mode === "ux") env.CRABTIME_BLOG_EDITORS = operators[0].identity;
+    if (hive) {
       env.CRABTIME_BLOG_EDITORS = operators
-        .slice(0, 25)
+        .slice(revoke ? 1 : 0, 25)
         .map((o) => o.identity)
         .join(",");
       env.CRABTIME_LAB_OPERATORS = operators
@@ -856,8 +1063,22 @@ try {
   publish(false, legacy ?? wasm);
   db = `${upstream}/v1/database/${database}`;
   await seed(1, 1);
+  if (mode === "ux")
+    await rpc(
+      "write_post",
+      [
+        1,
+        0,
+        "Field notes",
+        JSON.stringify({
+          blocks: [{ kind: "paragraph", spans: [{ text: "A shared workspace for the field team." }] }],
+        }),
+        true,
+      ],
+      operators[0],
+    );
   if (legacy) publish();
-  if (mode === "hive") await swarm();
+  if (hive) await swarm(publish);
   else {
     origin = await listen(baseServer);
     debuggerURL = await browser("profile");
@@ -881,6 +1102,7 @@ try {
 } finally {
   await writeFile(join(out, "results.json"), JSON.stringify(results, null, 2));
   for (const s of sockets) s.close();
+  for (const socket of activePeers) socket.destroy();
   for (const m of channels.values()) m.cut?.();
   for (const s of servers) {
     s.close();

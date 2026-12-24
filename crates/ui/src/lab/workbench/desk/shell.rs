@@ -40,12 +40,27 @@ impl Lab {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let title = title.into();
+        let shortcut = match &cmd {
+            Command::Duplicate => "Ctrl+D",
+            Command::Copy => "Ctrl+C",
+            Command::Cut => "Ctrl+X",
+            Command::Paste => "Ctrl+V",
+            Command::Undo(false) => "Ctrl+Z",
+            Command::Undo(true) => "Ctrl+Y",
+            Command::EditText => "F2",
+            Command::Project(project::Operation::Run) => "F5",
+            Command::Solo(Pane::Editor) => "F6",
+            _ => "",
+        };
         let kit = self.desk().profile.kit();
         let blocked = self.blocked(&cmd);
         let enabled = blocked.is_none();
         let help = blocked.map_or_else(|| title.clone(), |why| format!("{title} · {why}"));
         #[cfg(target_arch = "wasm32")]
-        if self.desk().pending.is_none() || matches!(cmd, Command::Confirm | Command::Cancel) {
+        if (self.desk().pending.is_none() || matches!(cmd, Command::Confirm | Command::Cancel))
+            && (self.desk().inline.is_none()
+                || matches!(cmd, Command::Rename | Command::CancelText))
+        {
             let cmd = cmd.clone();
             self.access.add(&help, None, enabled, move |lab, w, cx| {
                 lab.dispatch(cmd.clone(), w, cx)
@@ -58,12 +73,16 @@ impl Lab {
             .flex_none()
             .flex()
             .items_center()
-            .min_h(px(14. + kit.space * 1.5))
+            .min_h(px((14. + kit.space * 1.5).max(28.)))
             .px_2()
             .rounded(px(2. + kit.space / 4.))
             .text_size(px(13.))
             .border_1()
-            .border_color(rgb(kit.surface))
+            .border_color(rgb(if active && enabled {
+                kit.accent
+            } else {
+                kit.surface
+            }))
             .bg(rgb(if active && enabled {
                 kit.accent
             } else {
@@ -76,7 +95,16 @@ impl Lab {
             } else {
                 kit.text
             }))
-            .tooltip(move |_, cx| cx.new(|_| Help(help.clone())).into())
+            .tooltip(move |_, cx| {
+                cx.new(|_| {
+                    Help(if shortcut.is_empty() {
+                        help.clone()
+                    } else {
+                        format!("{help}   ·   {shortcut}")
+                    })
+                })
+                .into()
+            })
             .when(enabled, |el| {
                 el.cursor_pointer()
                     .tab_index(0)
@@ -87,10 +115,19 @@ impl Lab {
                             s.bg(rgb(kit.inset)).text_color(rgb(kit.text))
                         }
                     })
-                    .focus(move |s| s.border_color(rgb(if active { kit.text } else { kit.accent })))
+                    .focus(move |s| {
+                        s.border_color(rgb(if active { kit.on_accent } else { kit.accent }))
+                    })
                     .active(move |s| s.border_color(rgb(kit.text)).border_2())
-                    .on_click(cx.listener(move |lab, _: &ClickEvent, window, cx| {
-                        lab.dispatch(cmd.clone(), window, cx)
+                    .on_click(cx.listener(move |lab, event: &ClickEvent, window, cx| {
+                        if let Command::Pick(target) = &cmd
+                            && target.node.is_some()
+                            && lab.desk().activity == Activity::Design
+                        {
+                            lab.click_layer(*target, event, window, cx);
+                        } else {
+                            lab.dispatch(cmd.clone(), window, cx)
+                        }
                     }))
             })
             .child(
@@ -122,9 +159,25 @@ impl Lab {
                     ("Shared draft", Command::Legacy(Tab::Shared)),
                     ("Components", Command::Legacy(Tab::Gallery)),
                     ("Schema designer", Command::Schema),
+                    ("Restore saved arrangement", Command::Restore),
+                    ("Save arrangement", Command::Save),
+                    ("Start guided tutorial", Command::Guidance(Guidance::Guided)),
+                    ("Blank layout", Command::Start(0)),
                 ]
                 .map(|(s, c)| (s.into(), c)),
             );
+            items.extend(
+                experience::SETTINGS
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, label)| (format!("Settings / {label}"), Command::SettingsSection(i))),
+            );
+            for t in crabtime_domain::lab::runtime::Template::ALL {
+                items.push((
+                    format!("Start / {}", t.name()),
+                    Command::Module(modules::Edit::Start(t)),
+                ));
+            }
         }
         if let Some(draft) = &self.dynamic_lab.workbench.draft {
             if !d.project_mode {
@@ -140,6 +193,12 @@ impl Lab {
                         Command::Project(project::Operation::Run),
                     ));
                     for m in &d.project.modules {
+                        for (i, flow) in m.flows.iter().enumerate() {
+                            items.push((
+                                format!("Workflow / {} / {}", m.title, flow.name),
+                                Command::Module(modules::Edit::ShowFlow(m.key.clone(), i)),
+                            ));
+                        }
                         items.push((
                             format!("Module   /   {}   /   Fields", m.title),
                             Command::Module(modules::Edit::Inspect(m.key.clone(), false)),
@@ -158,6 +217,9 @@ impl Lab {
                         ("Redo", Command::Undo(true)),
                         ("Duplicate selection", Command::Duplicate),
                         ("Copy selection", Command::Copy),
+                        ("Cut selection", Command::Cut),
+                        ("Rename selection", Command::EditText),
+                        ("Focus canvas", Command::Solo(Pane::Editor)),
                         ("Paste fragment", Command::Paste),
                         ("Preview", Command::Preview),
                         ("Open preview window", Command::Detach),
@@ -218,8 +280,14 @@ impl Lab {
         }
         let query = self.command_query.read(cx).text().trim().to_lowercase();
         items.retain(|(name, cmd)| {
-            name.to_lowercase().contains(&query) && (!d.project_mode || self.project_allowed(cmd))
+            query
+                .split_whitespace()
+                .all(|word| name.to_lowercase().contains(word))
+                && (!d.project_mode || self.project_allowed(cmd))
         });
+        if !query.is_empty() {
+            items.sort_by_key(|(name, _)| !name.to_lowercase().ends_with(&query));
+        }
         items
     }
 
@@ -228,6 +296,25 @@ impl Lab {
         let ctrl = k.modifiers.control || k.modifiers.platform;
         let field = &self.command_query.read(cx).focus;
         let d = self.desk();
+        if d.inline.is_some()
+            || (self.lab_label.read(cx).focus.is_focused(w)
+                && !d.palette
+                && d.pending.is_none()
+                && d.configure.is_none())
+        {
+            if self.lab_label.read(cx).input_busy() {
+                return;
+            }
+            let cmd = match k.key.as_str() {
+                "enter" => Command::Rename,
+                "escape" => Command::CancelText,
+                _ => return,
+            };
+            cx.stop_propagation();
+            w.prevent_default();
+            self.dispatch(cmd, w, cx);
+            return;
+        }
         if let Some([confirm, cancel]) = d.dialog.as_ref().filter(|_| d.pending.is_some())
             && k.key == "tab"
         {
@@ -307,11 +394,35 @@ impl Lab {
             && let Some(p) = d.solo
         {
             Command::Solo(p)
+        } else if k.key == "f5" && !event.is_held {
+            Command::Project(if d.project_mode {
+                project::Operation::Exit
+            } else {
+                project::Operation::Run
+            })
+        } else if !d.project_mode && k.modifiers.alt && k.key == "left" {
+            Command::Back
+        } else if !d.project_mode && k.modifiers.alt && k.key == "right" {
+            Command::Forward
+        } else if !d.project_mode
+            && matches!(
+                d.activity,
+                Activity::Data | Activity::Logic | Activity::Style
+            )
+            && ctrl
+            && matches!(k.key.as_str(), "z" | "y")
+        {
+            Command::Undo(k.key == "y" || k.modifiers.shift)
         } else if d.activity != Activity::Design || d.preview || d.project_mode {
             return;
         } else {
             match (ctrl, k.key.as_str()) {
                 (false, "/") => Command::Palette(true),
+                (false, "f2") => Command::EditText,
+                (false, "f6") => Command::Solo(Pane::Editor),
+                (true, "x") => Command::Cut,
+                (true, "a") => Command::SelectAll,
+                (false, "backspace") => Command::Remove,
                 (true, "d") => Command::Duplicate,
                 (true, "c") => Command::Copy,
                 (true, "v") => Command::Paste,
@@ -339,6 +450,8 @@ impl Lab {
             .bg(rgb(kit.surface));
         if let Some(cmd) = &d.pending {
             let message=match cmd {
+                Command::Form(modules::FormAction::Reload(..))=>"Discard your unsaved edits and load the latest record? This cannot be undone.".into(),
+                Command::Module(modules::Edit::RenameField(from,to))=>format!("Rename {from} to {to} in this draft and all its workflow references? This resets sample data. Published records are not migrated."),
                 Command::Module(modules::Edit::ApplyDock)=>"Apply the application's dock to your Design workspace? The previous profile is saved as a recovery checkpoint.".into(),
                 Command::Module(modules::Edit::Detach(key))=>format!("Detach {key}? Published records are retained. Local simulation data will be cleared."),
                 Command::Module(modules::Edit::Install(module))=>format!("Mount {} ({}) with {} fields and {} flows? The same key reuses existing operator records after publication.",module.title,module.key,module.defaults.len(),module.flows.len()),
@@ -390,6 +503,8 @@ impl Lab {
                             cx,
                         ))
                         .child(self.tool("ctx-copy", "Copy", Command::Copy, false, cx))
+                        .child(self.tool("ctx-rename", "Rename", Command::EditText, false, cx))
+                        .child(self.tool("ctx-cut", "Cut", Command::Cut, false, cx))
                         .child(self.tool(
                             "ctx-remove",
                             "Remove",
@@ -450,42 +565,45 @@ impl Lab {
         } else if d.palette {
             let commands = self.commands(cx);
             let index = d.cursor.min(commands.len().saturating_sub(1));
-            panel = panel
-                .child(
-                    kit.toolbar()
-                        .child(kit.caption(if d.quick {
-                            "QUICK INSERT"
-                        } else {
-                            "COMMANDS AND RESOURCES"
-                        }))
-                        .child(self.tool("palette-exit", "Esc", Command::Cancel, false, cx)),
-                )
-                .child(self.command_query.clone())
-                .when(commands.is_empty(), |el| {
-                    el.child(kit.secondary("No matches"))
-                })
-                .child(
-                    div()
-                        .id("command-results")
-                        .max_h(px(310.))
-                        .overflow_y_scroll()
-                        .child(
-                            stack().gap_1().children(
-                                commands
-                                    .into_iter()
-                                    .enumerate()
-                                    .skip(index.saturating_sub(6))
-                                    .map(|(i, (name, cmd))| {
-                                        let text = self.blocked(&cmd).map_or_else(
-                                            || name.clone(),
-                                            |r| format!("{name}  ·  {r}"),
-                                        );
-                                        self.tool(format!("cmd-{i}"), text, cmd, index == i, cx)
-                                            .w_full()
-                                    }),
+            panel =
+                panel
+                    .child(
+                        kit.toolbar()
+                            .child(kit.caption(if d.quick {
+                                "QUICK INSERT"
+                            } else {
+                                "COMMANDS AND RESOURCES"
+                            }))
+                            .child(self.tool("palette-exit", "Esc", Command::Cancel, false, cx)),
+                    )
+                    .child(self.command_query.clone())
+                    .when(commands.is_empty(), |el| {
+                        el.child(kit.secondary(
+                            "No matches. Try a screen name, activity or shortcut setting.",
+                        ))
+                    })
+                    .child(
+                        div()
+                            .id("command-results")
+                            .max_h(px(310.))
+                            .overflow_y_scroll()
+                            .child(
+                                stack().gap_1().children(
+                                    commands
+                                        .into_iter()
+                                        .enumerate()
+                                        .skip(index.saturating_sub(6))
+                                        .map(|(i, (name, cmd))| {
+                                            let text = self.blocked(&cmd).map_or_else(
+                                                || name.clone(),
+                                                |r| format!("{name}  ·  {r}"),
+                                            );
+                                            self.tool(format!("cmd-{i}"), text, cmd, index == i, cx)
+                                                .w_full()
+                                        }),
+                                ),
                             ),
-                        ),
-                );
+                    );
         } else {
             return None;
         }
@@ -559,8 +677,27 @@ impl Lab {
                                 .font_weight(gpui::FontWeight::BOLD)
                                 .child("CrabTime"),
                         )
-                        .child(kit.secondary(format!(" /  {DATABASE}")))
-                        .child(self.tool("go-back", "Back", Command::Back, false, cx)),
+                        .when(width > 900., |el| {
+                            el.child(
+                                kit.secondary(
+                                    b.draft
+                                        .as_ref()
+                                        .and_then(|d| d.interface.screen(d.screen))
+                                        .map(|s| format!("/  {}", s.title))
+                                        .unwrap_or_else(|| format!("/  {DATABASE}")),
+                                ),
+                            )
+                        })
+                        .child(self.tool("go-back", "Back", Command::Back, false, cx))
+                        .when(!d.forward.is_empty(), |el| {
+                            el.child(self.tool(
+                                "go-forward",
+                                "Forward",
+                                Command::Forward,
+                                false,
+                                cx,
+                            ))
+                        }),
                 )
                 .child(
                     row()
@@ -576,7 +713,7 @@ impl Lab {
                             cx,
                         ))
                         .when(b.draft.is_some(), |el| {
-                            let el = el.when(!d.project.modules.is_empty(), |e| {
+                            let el = el.when(width > 680. || !d.project.modules.is_empty(), |e| {
                                 e.child(self.tool(
                                     "run-modules",
                                     "Run application",
@@ -593,13 +730,15 @@ impl Lab {
                                 cx,
                             ))
                         })
-                        .child(self.tool(
-                            "classic",
-                            "Classic Lab",
-                            Command::Legacy(Tab::Published),
-                            false,
-                            cx,
-                        ))
+                        .when(width > 820., |e| {
+                            e.child(self.tool(
+                                "classic",
+                                "Classic Lab",
+                                Command::Legacy(Tab::Published),
+                                false,
+                                cx,
+                            ))
+                        })
                         .child(self.tool("journal", "Journal", Command::Journal, false, cx)),
                 )
         };
@@ -650,7 +789,7 @@ impl Lab {
             .px_3()
             .py_1()
             .child(kit.caption(format!(
-                    "{}  /  Live r{}  /  {}",
+                    "{}  /  Published r{}  /  {}",
                     self.connection.status,
                     self.dynamic_lab.revision,
                     b.draft
@@ -695,6 +834,15 @@ impl Lab {
                 }
             }))
             .on_mouse_move(cx.listener(|lab, e: &MouseMoveEvent, _, cx| {
+                if let Some((start, width)) = lab.desk().resizing_canvas
+                    && e.pressed_button == Some(MouseButton::Left)
+                {
+                    lab.desk_mut().viewport = Some(
+                        (width as f32 + 2. * (f32::from(e.position.x) - start)).clamp(280., 3840.)
+                            as u16,
+                    );
+                    cx.notify();
+                }
                 if let Some((start, origin)) = lab.desk().floating_drag
                     && e.pressed_button == Some(MouseButton::Left)
                 {
@@ -722,6 +870,7 @@ impl Lab {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|lab, _, _, cx| {
+                    lab.desk_mut().resizing_canvas = None;
                     if lab.desk_mut().drag.take().is_some()
                         || lab.desk_mut().floating_drag.take().is_some()
                     {
@@ -732,6 +881,7 @@ impl Lab {
             .on_mouse_up_out(
                 MouseButton::Left,
                 cx.listener(|lab, _, _, _| {
+                    lab.desk_mut().resizing_canvas = None;
                     lab.desk_mut().drag = None;
                     lab.desk_mut().floating_drag = None;
                 }),
@@ -744,7 +894,18 @@ impl Lab {
             .text_color(rgb(kit.text))
             .child(header.flex_none())
             .when(!d.preview && !d.project_mode, |el| {
-                el.child(tabs.flex_none())
+                el.child(tabs.flex_none()).when(
+                    d.profile.guidance == Guidance::Guided
+                        && matches!(
+                            d.activity,
+                            Activity::Home
+                                | Activity::Design
+                                | Activity::Data
+                                | Activity::Logic
+                                | Activity::Verify
+                        ),
+                    |e| e.child(self.tutorial(cx).flex_none()),
+                )
             })
             .child(body)
             .when(!d.project_mode, |el| el.child(status.flex_none()))
@@ -774,7 +935,7 @@ impl Lab {
         let d = self.desk();
         let dock = d.dock();
         let min = dock.root.minimum();
-        let narrow = width < min[0] || height < min[1] + 158.;
+        let narrow = width < min[0].max(840.) || height < min[1] + 158.;
         let mode = d
             .preview
             .then_some(Pane::Editor)
@@ -823,6 +984,15 @@ impl Lab {
                     })
                     .when(!d.project_mode, |el| {
                         el.child(self.tool("detach", "Open window", Command::Detach, false, cx))
+                            .when(d.activity == Activity::Design, |e| {
+                                e.child(self.tool(
+                                    "focus-canvas",
+                                    "Focus",
+                                    Command::Solo(Pane::Editor),
+                                    d.solo == Some(Pane::Editor),
+                                    cx,
+                                ))
+                            })
                     })
                     .when(d.solo.is_some(), |el| {
                         el.child(self.tool(

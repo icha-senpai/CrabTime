@@ -20,6 +20,12 @@ pub(super) struct Runtime {
     expression: Vec<Expr>,
     branch: Option<bool>,
     prior: Vec<Vec<Module>>,
+    future: Vec<Vec<Module>>,
+    inspect: Option<String>,
+    debug: Vec<String>,
+    step: usize,
+    graph: bool,
+    expression_open: bool,
 }
 
 pub(super) struct Form {
@@ -38,6 +44,7 @@ pub(super) enum FormAction {
     Read(String, u64),
     Flag(String),
     Cancel,
+    Reload(String, u64),
     Run(Call),
 }
 
@@ -59,6 +66,15 @@ pub(super) enum Edit {
     Append(Step),
     RemoveStep,
     Undo,
+    Redo,
+    References(String),
+    RenameField(String, String),
+    ShowFlow(String, usize),
+    ToggleGraph,
+    ExpressionTools,
+    BindInput(String, String),
+    DryRun,
+    StepTo(usize),
     ApplyDock,
     CaptureDock,
     Blank,
@@ -86,6 +102,83 @@ pub(super) enum Operator {
 }
 
 impl Runtime {
+    pub(super) fn apply_palette(&self, palette: crabtime_studio::Palette, cx: &mut Context<Lab>) {
+        if let Some(name) = &self.name {
+            name.update(cx, |field, cx| field.set_palette(palette, cx));
+        }
+    }
+    pub(super) fn has_name(&self) -> bool {
+        self.name.is_some()
+    }
+    pub(super) fn history_block(&self, redo: bool) -> Option<String> {
+        if redo {
+            self.future
+                .is_empty()
+                .then(|| "No module edits to redo".into())
+        } else {
+            self.prior
+                .is_empty()
+                .then(|| "No module edits to undo".into())
+        }
+    }
+    fn clear_inspection(&mut self) {
+        self.inspect = None;
+        self.debug.clear();
+        self.step = 0;
+        self.expression.clear();
+        self.branch = None;
+    }
+    fn simulate(&self, module: &Module, flow: &Flow) -> Vec<String> {
+        let mut fixture = State::default();
+        if flow.event != Event::Create {
+            fixture.revision = 1;
+            fixture.rows.insert(1, module.defaults.clone());
+        }
+        let saved = self.samples.get(&module.key).filter(|s| !s.rows.is_empty());
+        let state = saved.unwrap_or(&fixture);
+        let (record, input) = if flow.event == Event::Create {
+            (0, module.defaults.clone())
+        } else if let Some((&id, fields)) = state.rows.first_key_value() {
+            (id, fields.clone())
+        } else {
+            return vec!["No sample record. Run application and create a record first.".into()];
+        };
+        let source = if saved.is_some() {
+            "simulation"
+        } else {
+            "default values"
+        };
+        let mut lines = vec![format!(
+            "{} · {source} #{record} · r{} · administrator",
+            flow.name, state.revision
+        )];
+        let call = Call {
+            module: module.key.clone(),
+            flow: flow.name.clone(),
+            record,
+            expected: state.revision,
+            input,
+        };
+        let result = state.inspect_call(module, &call, true, |s, value| {
+            let label = match s {
+                Step::If { test, .. } => format!("If {}", describe(test)),
+                _ => statement(s),
+            };
+            lines.push(format!(
+                "{label}   →   {}",
+                text(value).chars().take(100).collect::<String>()
+            ));
+        });
+        lines.push(match result {
+            Ok(next) => format!(
+                "Would commit r{} · {} rows. No changes saved.",
+                next.revision,
+                next.rows.len()
+            ),
+            Err(reason) => format!("Stopped · {reason}. All proposed changes discarded."),
+        });
+        lines
+    }
     fn index(&self, modules: &[Module]) -> usize {
         modules
             .iter()
@@ -93,6 +186,7 @@ impl Runtime {
             .unwrap_or(0)
     }
     fn remember(&mut self, modules: &[Module]) {
+        self.future.clear();
         if self.prior.len() >= 32 {
             self.prior.remove(0);
         }
@@ -102,6 +196,7 @@ impl Runtime {
 
 impl Desk {
     fn commit_modules(&mut self, modules: Vec<Module>) {
+        self.runtime.clear_inspection();
         self.runtime.samples.retain(|key, _| {
             modules
                 .iter()
@@ -169,6 +264,335 @@ fn statement(step: &Step) -> String {
         ),
     }
 }
+// Never treat a matching string literal or rejection message as a field.
+fn visit_names(steps: &mut [Step], visit: &mut impl FnMut(&mut String)) {
+    fn expr(x: &mut Expr, f: &mut impl FnMut(&mut String)) {
+        match x {
+            Expr::Current(k) | Expr::Input(k) => f(k),
+            Expr::Literal(_) => (),
+            Expr::Not(a) => expr(a, f),
+            Expr::Add(a, b) | Expr::Equal(a, b) | Expr::Less(a, b) | Expr::And(a, b) => {
+                expr(a, f);
+                expr(b, f);
+            }
+        }
+    }
+    for s in steps {
+        match s {
+            Step::Set(k, x) => {
+                visit(k);
+                expr(x, visit);
+            }
+            Step::If { test, yes, no } => {
+                expr(test, visit);
+                visit_names(yes, visit);
+                visit_names(no, visit);
+            }
+            Step::Reject(_) => (),
+        }
+    }
+}
+
+fn rename_field(module: &mut Module, old: &str, new: &str) -> Result<(), &'static str> {
+    if new.trim().is_empty() || module.defaults.contains_key(new) {
+        return Err("Enter a new, unique field name first.");
+    }
+    let mut next = module.clone();
+    let value = next.defaults.remove(old).ok_or("Field no longer exists")?;
+    next.defaults.insert(new.into(), value);
+    for flow in &mut next.flows {
+        visit_names(&mut flow.steps, &mut |k| {
+            if k == old {
+                *k = new.into()
+            }
+        });
+    }
+    next.validate()?;
+    *module = next;
+    Ok(())
+}
+
+#[cfg(test)]
+mod workflow_tests {
+    use super::*;
+    #[test]
+    fn rename_rewrites_nested_reads_and_writes_but_not_literals() {
+        let mut m = Template::Inventory.module(1);
+        m.flows[0].steps.push(Step::Set(
+            "Name".into(),
+            Expr::Literal(Value::Text("Stock".into())),
+        ));
+        let original = m.clone();
+        assert!(rename_field(&mut m, "Stock", "Name").is_err());
+        assert_eq!(m, original);
+        rename_field(&mut m, "Stock", "Quantity").unwrap();
+        m.verify().unwrap();
+        assert_eq!(m.flows[0].steps.last(), original.flows[0].steps.last());
+        assert!(m.defaults.contains_key("Quantity"));
+        rename_field(&mut m, "Quantity", "Stock").unwrap();
+        assert_eq!(m, original);
+    }
+    #[test]
+    fn trace_follows_both_paths_without_committing_samples() {
+        let m = Template::Inventory.module(1);
+        let f = m.flows.iter().find(|f| f.name == "Issue unit").unwrap();
+        let mut rt = Runtime::default();
+        let mut state = State {
+            revision: 1,
+            ..Default::default()
+        };
+        state.rows.insert(1, m.defaults.clone());
+        rt.samples.insert(m.key.clone(), state.clone());
+        assert!(rt.simulate(&m, f).last().unwrap().contains("Out of stock"));
+        assert_eq!(rt.samples[&m.key], state);
+        state
+            .rows
+            .get_mut(&1)
+            .unwrap()
+            .insert("Stock".into(), Value::Number(1));
+        rt.samples.insert(m.key.clone(), state.clone());
+        let trace = rt.simulate(&m, f);
+        assert!(trace.last().unwrap().contains("Would commit r2"));
+        assert!(
+            trace
+                .iter()
+                .any(|s| s.contains("Stock") && s.ends_with("→   0"))
+        );
+        assert_eq!(rt.samples[&m.key], state);
+    }
+}
+
+#[derive(Clone)]
+struct InputPort {
+    module: String,
+    field: String,
+    kind: Kind,
+}
+struct PortLabel(String);
+impl Render for PortLabel {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let kit = Tokens::from(Theme::Operations);
+        kit.badge(self.0.clone(), Tone::Accent)
+    }
+}
+fn flow_tree(kit: Tokens, steps: &[Step]) -> Div {
+    stack()
+        .pl_2()
+        .border_l_2()
+        .border_color(rgb(kit.border))
+        .when(steps.is_empty(), |e| e.child(kit.secondary("Continue")))
+        .children(steps.iter().map(|s| {
+            match s {
+                Step::If { test, yes, no } => stack()
+                    .child(kit.caption(format!("IF   {}", describe(test))))
+                    .child(kit.badge("True", Tone::Success))
+                    .child(flow_tree(kit, yes))
+                    .child(kit.badge("False", Tone::Warning))
+                    .child(flow_tree(kit, no)),
+                Step::Reject(_) => kit.notice(statement(s), Tone::Danger),
+                _ => kit.secondary(statement(s)).bg(rgb(kit.inset)).p_2(),
+            }
+        }))
+}
+
+impl Lab {
+    fn field_table(&self, m: &Module, cx: &mut Context<Self>) -> Div {
+        let d = self.desk();
+        let kit = d.profile.kit();
+        let new = d
+            .runtime
+            .name
+            .as_ref()
+            .map(|e| e.read(cx).text().trim().to_owned())
+            .unwrap_or_default();
+        let mut usage: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+        for (i, flow) in m.flows.iter().enumerate() {
+            visit_names(&mut flow.steps.clone(), &mut |k| {
+                let list = usage.entry(k.clone()).or_default();
+                if list.last() != Some(&i) {
+                    list.push(i);
+                }
+            });
+        }
+        let mut table = stack()
+            .gap_1()
+            .child(kit.caption("FIELD   /   TYPE & DEFAULT   /   WORKFLOW REFERENCES"));
+        if !new.is_empty() {
+            let key = m.key.clone();
+            let name = new.clone();
+            table = table.child(
+                row()
+                    .child(
+                        self.tool(
+                            "parent-port",
+                            "Parent link",
+                            Command::Module(Edit::Field(Kind::Parent)),
+                            false,
+                            cx,
+                        )
+                        .on_drag(
+                            InputPort {
+                                module: key.clone(),
+                                field: new.clone(),
+                                kind: Kind::Parent,
+                            },
+                            |port, _, _, cx| cx.new(|_| PortLabel(port.field.clone())),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .id("schema-id")
+                            .p_2()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(rgb(kit.border))
+                            .child(kit.secondary(format!("Drop here → {}.ID", m.key)))
+                            .drag_over::<InputPort>(move |style, _, _, _| {
+                                style.border_color(rgb(kit.accent))
+                            })
+                            .on_drop(cx.listener(move |lab, port: &InputPort, w, cx| {
+                                let desk = lab.desk();
+                                let current = desk
+                                    .project
+                                    .modules
+                                    .get(desk.runtime.index(&desk.project.modules));
+                                if port.kind == Kind::Parent
+                                    && port.module == key
+                                    && port.field == name
+                                    && current.is_some_and(|m| m.key == key)
+                                    && desk
+                                        .runtime
+                                        .name
+                                        .as_ref()
+                                        .is_some_and(|n| n.read(cx).text().trim() == name)
+                                {
+                                    lab.dispatch(Command::Module(Edit::Field(Kind::Parent)), w, cx);
+                                }
+                            })),
+                    ),
+            );
+        }
+        for (i, (name, value)) in m.defaults.iter().enumerate() {
+            let hits = usage.get(name).map_or(&[][..], Vec::as_slice);
+            let active = d.runtime.inspect.as_ref() == Some(name);
+            let kind = if value.kind() == Kind::Parent {
+                format!("Parent → {}.ID", m.key)
+            } else {
+                format!(
+                    "{:?} · {}",
+                    value.kind(),
+                    text(value).chars().take(48).collect::<String>()
+                )
+            };
+            table = table.child(
+                kit.toolbar()
+                    .p_1()
+                    .bg(rgb(kit.inset))
+                    .child(self.tool(
+                        format!("field-{i}"),
+                        name.clone(),
+                        Command::Module(Edit::References(name.clone())),
+                        active,
+                        cx,
+                    ))
+                    .child(kit.secondary(kind))
+                    .child(kit.badge(
+                        if hits.is_empty() {
+                            "Unused".into()
+                        } else {
+                            format!("{} flows", hits.len())
+                        },
+                        if hits.is_empty() {
+                            Tone::Warning
+                        } else {
+                            Tone::Neutral
+                        },
+                    )),
+            );
+            if active {
+                table=table.child(row().children(hits.iter().map(|&j|self.tool(format!("usage-{i}-{j}"),format!("Open {}",m.flows[j].name),Command::Module(Edit::ShowFlow(m.key.clone(),j)),false,cx))))
+                    .child(kit.secondary("Rename updates all listed references in this draft. Existing columns are never renamed. Use a new storage key for incompatible changes."))
+                    .child(if new.is_empty(){self.tool("name-field","Enter replacement name",Command::Module(Edit::Name),false,cx)}
+                        else{self.tool("rename-field",format!("Rename {name} → {new}…"),Command::Module(Edit::RenameField(name.clone(),new.clone())),false,cx)});
+            }
+        }
+        table
+    }
+
+    fn flow_inspector(&self, flow: &Flow, cx: &mut Context<Self>) -> Div {
+        let d = self.desk();
+        let rt = &d.runtime;
+        let kit = d.profile.kit();
+        let mut panel = stack().child(
+            row()
+                .child(self.tool(
+                    "graph-toggle",
+                    if rt.graph {
+                        "Instruction list"
+                    } else {
+                        "Branch graph"
+                    },
+                    Command::Module(Edit::ToggleGraph),
+                    rt.graph,
+                    cx,
+                ))
+                .child(self.tool(
+                    "dry-run",
+                    "Trace sample",
+                    Command::Module(Edit::DryRun),
+                    false,
+                    cx,
+                ))
+                .child(kit.caption("No writes · defaults or first simulation record")),
+        );
+        if rt.graph {
+            panel = panel.child(flow_tree(kit, &flow.steps));
+        }
+        if flow.steps.is_empty() && matches!(flow.event, Event::Create | Event::Update) {
+            panel = panel.child(kit.notice(
+                "This workflow has no steps. Choose a field action below to make it runnable.",
+                Tone::Warning,
+            ));
+        }
+        if let Some(line) = rt.debug.get(rt.step) {
+            panel = panel.child(
+                kit.panel()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(kit.caption(format!(
+                        "TRACE   /   {} of {}",
+                        rt.step + 1,
+                        rt.debug.len()
+                    )))
+                    .child(kit.secondary(line.clone()))
+                    .child(
+                        row()
+                            .when(rt.step > 0, |e| {
+                                e.child(self.tool(
+                                    "step-back",
+                                    "Previous step",
+                                    Command::Module(Edit::StepTo(rt.step - 1)),
+                                    false,
+                                    cx,
+                                ))
+                            })
+                            .when(rt.step + 1 < rt.debug.len(), |e| {
+                                e.child(self.tool(
+                                    "step-next",
+                                    "Next step",
+                                    Command::Module(Edit::StepTo(rt.step + 1)),
+                                    true,
+                                    cx,
+                                ))
+                            }),
+                    ),
+            );
+        }
+        panel
+    }
+}
+
 fn text(v: &Value) -> String {
     match v {
         Value::Text(s) => s.clone(),
@@ -305,10 +729,41 @@ impl Lab {
     }
     pub(super) fn reference_apps(&self, cx: &mut Context<Self>) -> Div {
         let kit = self.desk().profile.kit();
-        stack().child(kit.heading("Build from a working application"))
-            .child(row().children(Template::ALL.into_iter().map(|t|
-                self.tool(format!("template-{t:?}"),t.name(),Command::Module(Edit::Start(t)),false,cx))))
-            .child(kit.secondary("Starts a new draft. Run application for an isolated simulation. Publish only after reviewing module keys and operator access."))
+        stack()
+            .child(
+                kit.toolbar()
+                    .child(kit.heading("Application starters"))
+                    .child(kit.caption("LOCAL SIMULATION   /   NO LIVE WRITES")),
+            )
+            .children(Template::ALL.chunks(3).map(|group| {
+                row().gap_2().children(group.iter().copied().map(|t| {
+                    let (hint, color) = match t {
+                        Template::Tasks => ("Track owners and completion", kit.success),
+                        Template::Inventory => ("Guard a stock transaction", kit.accent),
+                        Template::Knowledge => ("Review and release articles", kit.warning),
+                        Template::Projects => ("Connect parent and child records", kit.accent),
+                        Template::Horizon => ("Compose multiple modules", kit.success),
+                        Template::Workbench => ("Arrange reusable tools", kit.warning),
+                    };
+                    stack()
+                        .flex_1()
+                        .min_w(px(210.))
+                        .gap_1()
+                        .rounded_md()
+                        .p_2()
+                        .bg(rgb(kit.surface))
+                        .border_l_2()
+                        .border_color(rgb(color))
+                        .child(self.tool(
+                            format!("template-{t:?}"),
+                            t.name(),
+                            Command::Module(Edit::Start(t)),
+                            false,
+                            cx,
+                        ))
+                        .child(kit.secondary(hint).px_2())
+                }))
+            }))
     }
     pub(super) fn module_library(&self, _: &Draft, cx: &mut Context<Self>) -> Div {
         stack()
@@ -417,8 +872,16 @@ impl Lab {
         match edit {
             Edit::Inspect(key, logic) => {
                 let rt = &mut self.desk_mut().runtime;
+                rt.clear_inspection();
                 rt.selected = Some(key);
-                rt.flow = 0;
+                rt.flow = modules
+                    .get(rt.index(&modules))
+                    .and_then(|m| {
+                        m.flows.iter().position(|f| {
+                            f.steps.is_empty() && matches!(f.event, Event::Create | Event::Update)
+                        })
+                    })
+                    .unwrap_or(0);
                 rt.expression.clear();
                 rt.branch = None;
                 self.goto(
@@ -522,7 +985,11 @@ impl Lab {
                 return;
             }
             Edit::Name => {
-                let field = cx.new(|cx| Field::search("Field, module key or flow name", cx));
+                let field = cx.new(|cx| {
+                    Field::search("Field, module key or flow name", cx)
+                        .labelled("Definition name")
+                        .themed(d.profile.kit().field_palette())
+                });
                 cx.observe(&field, |_, _, cx| cx.notify()).detach();
                 window.focus(&field.read(cx).focus.clone(), cx);
                 self.desk_mut().runtime.name = Some(field);
@@ -530,6 +997,7 @@ impl Lab {
             }
             Edit::Choose(key) => {
                 let rt = &mut self.desk_mut().runtime;
+                rt.clear_inspection();
                 rt.selected = Some(key);
                 rt.flow = 0;
                 rt.expression.clear();
@@ -580,6 +1048,7 @@ impl Lab {
             }
             Edit::ChooseFlow(i) => {
                 let rt = &mut self.desk_mut().runtime;
+                rt.clear_inspection();
                 rt.flow = i;
                 rt.branch = None;
                 rt.expression.clear();
@@ -598,10 +1067,60 @@ impl Lab {
                 }
                 return;
             }
-            Edit::Undo => {
-                let d = self.desk_mut();
-                if let Some(previous) = d.runtime.prior.pop() {
+            Edit::References(field) => {
+                let rt = &mut self.desk_mut().runtime;
+                rt.inspect = (rt.inspect.as_ref() != Some(&field)).then_some(field);
+                return;
+            }
+            Edit::ShowFlow(key, i) => {
+                let rt = &mut self.desk_mut().runtime;
+                rt.selected = Some(key);
+                rt.flow = i;
+                rt.clear_inspection();
+                self.goto(Activity::Logic, true, cx);
+                return;
+            }
+            Edit::ToggleGraph => {
+                self.desk_mut().runtime.graph = !d.runtime.graph;
+                return;
+            }
+            Edit::ExpressionTools => {
+                self.desk_mut().runtime.expression_open = !d.runtime.expression_open;
+                return;
+            }
+            Edit::StepTo(index) => {
+                self.desk_mut().runtime.step = index;
+                return;
+            }
+            Edit::DryRun => {
+                let Some(m) = modules.get(index) else { return };
+                let Some(flow) = m.flows.get(flow_index) else {
+                    return;
+                };
+                let lines = d.runtime.simulate(m, flow);
+                let rt = &mut self.desk_mut().runtime;
+                rt.debug = lines;
+                rt.step = 0;
+                return;
+            }
+            Edit::Undo | Edit::Redo => {
+                let d = &mut self.dynamic_lab.workbench.desk;
+                let (from, to) = if matches!(edit, Edit::Undo) {
+                    (&mut d.runtime.prior, &mut d.runtime.future)
+                } else {
+                    (&mut d.runtime.future, &mut d.runtime.prior)
+                };
+                if let Some(previous) = from.pop() {
+                    if let Err(reason) = runtime::validate(&previous, &draft.interface) {
+                        from.push(previous);
+                        d.note = reason.into();
+                        return;
+                    }
+                    to.push(d.project.modules.clone());
                     d.commit_modules(previous);
+                    d.runtime.flow = 0;
+                } else {
+                    d.note = "No more module history".into();
                 }
                 return;
             }
@@ -623,6 +1142,12 @@ impl Lab {
                     return;
                 };
                 match other {
+                    Edit::RenameField(old, new) => {
+                        if let Err(reason) = rename_field(m, &old, &new) {
+                            self.desk_mut().note = reason.into();
+                            return;
+                        }
+                    }
                     Edit::Rekey => m.key = name,
                     Edit::RenameTitle => m.title = name,
                     Edit::RemoveFlow => {
@@ -671,6 +1196,16 @@ impl Lab {
                             &mut flow.steps
                         };
                         match other {
+                            Edit::BindInput(target, source) => {
+                                if m.defaults.get(&target).map(Value::kind)
+                                    != m.defaults.get(&source).map(Value::kind)
+                                {
+                                    self.desk_mut().note =
+                                        "Choose an input with the same field type.".into();
+                                    return;
+                                }
+                                steps.push(Step::Set(target, Expr::Input(source)));
+                            }
                             Edit::Admin => flow.admin = !flow.admin,
                             Edit::Append(step) => steps.push(step),
                             Edit::Assign(_) | Edit::Guard | Edit::Branch => {
@@ -715,7 +1250,6 @@ impl Lab {
         }
         let d = self.desk_mut();
         if modules != d.project.modules {
-            d.runtime.expression.clear();
             if let Some(m) = modules.get(index)
                 && let Some(previous) = d.project.modules.get(index)
             {
@@ -723,7 +1257,7 @@ impl Lab {
                     d.runtime.selected = Some(m.key.clone());
                 }
                 if m.flows.len() != previous.flows.len() {
-                    d.runtime.flow = m.flows.len() - 1;
+                    d.runtime.flow = m.flows.len().saturating_sub(1);
                     d.runtime.branch = None;
                 }
             }
@@ -733,6 +1267,10 @@ impl Lab {
                 d.runtime.flow = 0;
             }
             d.commit_modules(modules);
+            d.runtime.name = None;
+            if let Some(focus) = &d.focus {
+                window.focus(focus, cx);
+            }
             d.note = "Module updated · simulation resets when the definition changes".into();
         }
     }
@@ -770,6 +1308,15 @@ impl Lab {
                             false,
                             cx,
                         ))
+                    })
+                    .when(!d.runtime.future.is_empty(), |el| {
+                        el.child(self.tool(
+                            "redo-module",
+                            "Redo module edit",
+                            Command::Module(Edit::Redo),
+                            false,
+                            cx,
+                        ))
                     }),
             );
         panel = panel
@@ -790,67 +1337,68 @@ impl Lab {
                         cx,
                     )),
             )
-            .children(d.runtime.name.clone());
+            .children(d.runtime.name.clone())
+            .when(d.runtime.name.is_some(),|p|p.child(kit.secondary(if logic{"Type a workflow name, then choose its event. New workflows start as administrator-only."}else{"Type a name, then select a field type. Create and Save receive input bindings automatically."})));
         let Some(m) = modules.get(d.runtime.index(modules)) else {
             return panel.child(self.module_library(draft, cx));
         };
-        panel = panel
-            .child(kit.secondary(format!(
-                "{} · screen #{} · {} fields · {} workflows",
-                m.title,
-                m.screen,
-                m.defaults.len(),
-                m.flows.len()
-            )))
-            .child(
-                row()
-                    .child(self.tool(
-                        "copy-module",
-                        "Copy module JSON",
-                        Command::Module(Edit::Copy(m.key.clone())),
-                        false,
-                        cx,
-                    ))
-                    .child(self.tool(
-                        "mount-here",
-                        "Move to selected screen",
-                        Command::Module(Edit::Mount),
-                        false,
-                        cx,
-                    ))
-                    .child(self.tool(
-                        "detach-module",
-                        "Detach…",
-                        Command::Module(Edit::Detach(m.key.clone())),
-                        false,
-                        cx,
-                    )),
-            )
-            .child(
-                row()
-                    .child(self.tool(
-                        "rename-key",
-                        "Use name as new storage key",
-                        Command::Module(Edit::Rekey),
-                        false,
-                        cx,
-                    ))
-                    .child(self.tool(
-                        "rename-title",
-                        "Apply module title",
-                        Command::Module(Edit::RenameTitle),
-                        false,
-                        cx,
-                    )),
-            );
-        if !logic {
-            panel = panel.children(m.defaults.iter().map(|(name, v)| {
-                kit.toolbar().child(name.clone()).child(kit.caption(format!(
-                    "{:?} · {}",
-                    v.kind(),
-                    text(v)
+        if d.profile.guidance == Guidance::Advanced || !logic {
+            panel = panel
+                .child(kit.secondary(format!(
+                    "{} · screen #{} · {} fields · {} workflows",
+                    m.title,
+                    m.screen,
+                    m.defaults.len(),
+                    m.flows.len()
                 )))
-            }));
+                .child(
+                    row()
+                        .when(d.profile.guidance != Guidance::Guided, |el| {
+                            el.child(self.tool(
+                                "copy-module",
+                                "Copy module JSON",
+                                Command::Module(Edit::Copy(m.key.clone())),
+                                false,
+                                cx,
+                            ))
+                            .child(self.tool(
+                                "mount-here",
+                                "Move to selected screen",
+                                Command::Module(Edit::Mount),
+                                false,
+                                cx,
+                            ))
+                        })
+                        .child(self.tool(
+                            "detach-module",
+                            "Detach…",
+                            Command::Module(Edit::Detach(m.key.clone())),
+                            false,
+                            cx,
+                        )),
+                )
+                .when(d.profile.guidance != Guidance::Guided, |el| {
+                    el.child(
+                        row()
+                            .child(self.tool(
+                                "rename-key",
+                                "Use name as new storage key",
+                                Command::Module(Edit::Rekey),
+                                false,
+                                cx,
+                            ))
+                            .child(self.tool(
+                                "rename-title",
+                                "Apply module title",
+                                Command::Module(Edit::RenameTitle),
+                                false,
+                                cx,
+                            )),
+                    )
+                });
+        }
+        if !logic {
+            panel = panel.child(self.field_table(m, cx));
             return panel.child(kit.caption("ADD NAMED FIELD")).child(row().children([Kind::Text,Kind::Number,Kind::Flag,Kind::Parent,Kind::Document].into_iter().map(|kind|
                 self.tool(format!("add-{kind:?}"),format!("{kind:?}"),Command::Module(Edit::Field(kind)),false,cx))))
                 .child(kit.secondary("Parent stores a record ID in this module. Added fields backfill defaults. Removing or changing stored types requires a new key."));
@@ -883,6 +1431,7 @@ impl Lab {
         let Some(flow) = m.flows.get(d.runtime.flow) else {
             return panel;
         };
+        panel = panel.child(self.flow_inspector(flow, cx));
         panel = panel
             .child(
                 row()
@@ -913,27 +1462,33 @@ impl Lab {
                         cx,
                     )),
             )
-            .children(flow.steps.iter().enumerate().map(|(i, s)| {
-                kit.toolbar()
-                    .child(kit.secondary(format!("{} → {}", i + 1, statement(s))))
-                    .child(
-                        row()
-                            .child(self.tool(
-                                format!("before-{i}"),
-                                "Up",
-                                Command::Module(Edit::MoveStep(i, true)),
-                                false,
-                                cx,
-                            ))
-                            .child(self.tool(
-                                format!("after-{i}"),
-                                "Down",
-                                Command::Module(Edit::MoveStep(i, false)),
-                                false,
-                                cx,
-                            )),
-                    )
-            }));
+            .children(
+                flow.steps
+                    .iter()
+                    .enumerate()
+                    .filter(|_| !d.runtime.graph)
+                    .map(|(i, s)| {
+                        kit.toolbar()
+                            .child(kit.secondary(format!("{} → {}", i + 1, statement(s))))
+                            .child(
+                                row()
+                                    .child(self.tool(
+                                        format!("before-{i}"),
+                                        format!("Step {} up", i + 1),
+                                        Command::Module(Edit::MoveStep(i, true)),
+                                        false,
+                                        cx,
+                                    ))
+                                    .child(self.tool(
+                                        format!("after-{i}"),
+                                        format!("Step {} down", i + 1),
+                                        Command::Module(Edit::MoveStep(i, false)),
+                                        false,
+                                        cx,
+                                    )),
+                            )
+                    }),
+            );
         if matches!(flow.steps.last(), Some(Step::If { .. })) {
             panel = panel
                 .child(kit.caption("APPEND TO LAST BRANCH OR MAIN SEQUENCE"))
@@ -1018,9 +1573,77 @@ impl Lab {
             ));
             panel = panel.child(actions);
         }
+        if d.profile.guidance != Guidance::Advanced {
+            panel = panel.child(self.tool(
+                "expression-tools",
+                if d.runtime.expression_open {
+                    "Hide expressions"
+                } else {
+                    "Build expression…"
+                },
+                Command::Module(Edit::ExpressionTools),
+                d.runtime.expression_open,
+                cx,
+            ));
+            if !d.runtime.expression_open {
+                return panel;
+            }
+        }
         let mut tray = stack()
             .p_2()
             .bg(rgb(kit.inset))
+            .child(kit.caption("DRAG AN INPUT TO A FIELD TO APPEND AN ASSIGNMENT"))
+            .children(m.defaults.iter().enumerate().map(|(i, (key, value))| {
+                let port = InputPort {
+                    module: m.key.clone(),
+                    field: key.clone(),
+                    kind: value.kind(),
+                };
+                let target = port.clone();
+                kit.toolbar()
+                    .child(
+                        self.tool(
+                            format!("input-port-{i}"),
+                            format!("Input · {key}"),
+                            Command::Module(Edit::Push(Expr::Input(key.clone()))),
+                            false,
+                            cx,
+                        )
+                        .on_drag(port, |p, _, _, cx| {
+                            cx.new(|_| PortLabel(format!("Input · {}", p.field)))
+                        }),
+                    )
+                    .child(
+                        div()
+                            .id(("field-target", i))
+                            .p_2()
+                            .border_1()
+                            .rounded_md()
+                            .border_color(rgb(kit.border))
+                            .child(kit.secondary(format!("→ {key} · {:?}", value.kind())))
+                            .drag_over::<InputPort>(move |s, _, _, _| {
+                                s.border_color(rgb(kit.accent))
+                            })
+                            .on_drop(cx.listener(move |lab, from: &InputPort, w, cx| {
+                                let d = lab.desk();
+                                if from.module == target.module
+                                    && d.project
+                                        .modules
+                                        .get(d.runtime.index(&d.project.modules))
+                                        .is_some_and(|m| m.key == target.module)
+                                {
+                                    lab.dispatch(
+                                        Command::Module(Edit::BindInput(
+                                            target.field.clone(),
+                                            from.field.clone(),
+                                        )),
+                                        w,
+                                        cx,
+                                    );
+                                }
+                            })),
+                    )
+            }))
             .child(kit.caption("EXPRESSION · CHOOSE OPERANDS, THEN AN OPERATOR"))
             .children(
                 d.runtime
@@ -1292,6 +1915,16 @@ impl Lab {
             return Some("Waiting for the server".into());
         }
         match action {
+            FormAction::Reload(module, record)
+                if !d.runtime.form.as_ref().is_some_and(|f| {
+                    f.module == *module
+                        && f.record == *record
+                        && !f.reader
+                        && f.layout == self.app_surface()
+                }) =>
+            {
+                Some("The form has changed".into())
+            }
             FormAction::Open(_, _) | FormAction::Read(_, _) if d.runtime.form.is_some() => {
                 Some("Close the current form first".into())
             }
@@ -1363,7 +1996,7 @@ impl Lab {
                     });
                 }
             }
-            FormAction::Open(key, id) | FormAction::Read(key, id) => {
+            FormAction::Open(key, id) | FormAction::Read(key, id) | FormAction::Reload(key, id) => {
                 let Some(state) = self.module_state(&key) else {
                     return;
                 };
@@ -1380,6 +2013,7 @@ impl Lab {
                     return;
                 };
                 let mut inputs = BTreeMap::new();
+                let palette = self.desk().profile.kit().field_palette();
                 for (k, v) in fields {
                     let field = if let Value::Document(body) = v {
                         let Ok(doc) = crabtime_domain::blog::Document::decode(body) else {
@@ -1389,11 +2023,15 @@ impl Lab {
                             if reader {
                                 Field::article(k, &doc, cx)
                             } else {
-                                Field::body(&doc, cx).labelled(k)
+                                Field::body(&doc, cx).labelled(k).themed(palette)
                             }
                         })
                     } else {
-                        cx.new(|cx| Field::input(&text(v), "Enter value", cx).labelled(k))
+                        cx.new(|cx| {
+                            Field::input(&text(v), "Enter value", cx)
+                                .labelled(k)
+                                .themed(palette)
+                        })
                     };
                     cx.observe(&field, |_, _, cx| cx.notify()).detach();
                     inputs.insert(k.clone(), field);
@@ -1412,7 +2050,9 @@ impl Lab {
                     sending: None,
                 };
                 let rt = &mut self.desk_mut().runtime;
-                rt.return_to = w.focused(cx);
+                if rt.form.is_none() {
+                    rt.return_to = w.focused(cx);
+                }
                 rt.form = Some(form);
                 if !reader && let Some(first) = first {
                     w.focus(&first, cx);
@@ -1447,6 +2087,7 @@ impl Lab {
                     match state.apply(m, &call, true) {
                         Ok(next) => {
                             let rt = &mut self.desk_mut().runtime;
+                            rt.debug.clear();
                             rt.samples.insert(call.module, next);
                             rt.form = None;
                             rt.restore = true;
@@ -1610,9 +2251,44 @@ impl Lab {
                 ));
                 if !state.unchanged_since(m, form.record, form.revision) {
                     card = card.child(kit.notice(
-                        "Records changed. Copy your edits and reopen the current record.",
+                        "The saved data changed. Your edits have not been submitted. Compare them below before reloading.",
                         Tone::Warning,
                     ));
+                    if let Some(saved) = state
+                        .rows
+                        .get(&form.record)
+                        .or_else(|| (form.record == 0).then_some(&m.defaults))
+                    {
+                        if let Ok(local) = values(form, m, cx) {
+                            for (field, value) in saved {
+                                if let Some(mine) = local.get(field)
+                                    && mine != value
+                                {
+                                    let summary = if matches!(value, Value::Document(_)) {
+                                        format!("{field} · document differs")
+                                    } else {
+                                        format!(
+                                            "{field} · saved: {}   /   yours: {}",
+                                            text(value).chars().take(80).collect::<String>(),
+                                            text(mine).chars().take(80).collect::<String>()
+                                        )
+                                    };
+                                    card = card.child(kit.secondary(summary));
+                                }
+                            }
+                        }
+                        buttons = buttons.child(self.tool(
+                            "reload-form",
+                            "Reload record…",
+                            Command::Form(FormAction::Reload(key.clone(), form.record)),
+                            false,
+                            cx,
+                        ));
+                    } else {
+                        card = card.child(kit.secondary(
+                            "This record was removed. Copy the edits you need before closing.",
+                        ));
+                    }
                 } else {
                     match values(form, m, cx) {
                         Err(e) => card = card.child(kit.notice(e, Tone::Warning)),

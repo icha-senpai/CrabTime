@@ -11,7 +11,7 @@ SpaceTimeDB module for live use. Run application simulates module records.
 
 ## Try a complete local workflow
 
-1. Choose **Sample workspace → Use layout**. Choose **Layers** and select
+1. Choose **Sample workspace**. Choose **Layers** and select
    “Assign to me” on the canvas. In Design, clicking selects rather than runs
    the action. Use **Edit binding** to inspect its operation. Finish text
    changes with **Apply text** before changing selection.
@@ -66,7 +66,7 @@ Inspector and Activity windows are read-only. Replacing the draft or leaving
 Workbench ends the tool session. **Open window** opens a layout preview,
 not a second editing session.
 
-Settings has independent Personal, Review and Presentation profiles. Save
+**Settings → Workspace** has independent Personal, Review and Presentation profiles. Save
 an arrangement checkpoint before experimenting. Restore loads the checkpoint;
 reset returns the active profile to defaults. Invalid working arrangements
 fall back to the checkpoint or defaults. These operations never restore the

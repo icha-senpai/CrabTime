@@ -287,12 +287,14 @@ impl Lab {
             }
             Run => {
                 let Ok(p) = self.package() else { return };
-                self.goto(Activity::Design, true, cx);
+                let origin = self.desk().activity;
+                self.goto(Activity::Design, false, cx);
                 self.command_query
                     .update(cx, |field, cx| field.clear(w, cx));
                 let b = &mut self.dynamic_lab.workbench;
                 b.desk.preview = false;
                 b.desk.project_mode = true;
+                b.desk.run_origin = Some(origin);
                 b.desk.project_dock = p.dock;
                 b.preview_view.screen = Some(p.layout.home);
                 b.preview_view.opened = None;
@@ -310,6 +312,9 @@ impl Lab {
                 b.desk.configure = None;
                 b.preview_view.screen = b.draft.as_ref().map(|d| d.screen);
                 b.preview_view.opened = None;
+                if let Some(origin) = b.desk.run_origin.take() {
+                    self.goto(origin, false, cx);
+                }
             }
             Copy => {
                 if let Ok(p) = self.package() {

@@ -236,10 +236,18 @@ impl Lab {
             .mx_auto()
             .p_5()
             .gap_4()
-            .child(kit.caption("WORKBENCH    /    PROJECT"))
-            .child(kit.title(DATABASE))
+            .child(
+                kit.toolbar()
+                    .child(kit.caption("CRABTIME    /    WORKBENCH"))
+                    .child(self.guidance(cx)),
+            )
+            .child(kit.title(if b.draft.is_some() {
+                "Continue building"
+            } else {
+                "What would you like to build?"
+            }))
             .child(kit.secondary(format!(
-                "{}   ·   {}   ·   Published revision {}",
+                "{DATABASE}   ·   {}   ·   {}   ·   Published revision {}",
                 self.connection.status,
                 if self.dynamic_lab.can_write {
                     "Layout admin"
@@ -248,6 +256,24 @@ impl Lab {
                 },
                 self.dynamic_lab.revision
             )));
+        if self.desk().profile.guidance == Guidance::Advanced {
+            main = main.child(
+                kit.toolbar()
+                    .child(kit.caption(format!(
+                        "{}  /  {}  /  {} verification snapshots",
+                        self.connection.status,
+                        DATABASE,
+                        self.desk().evidence.len()
+                    )))
+                    .child(self.tool(
+                        "advanced-monitor",
+                        "Inspect runtime",
+                        Command::Go(Activity::Monitor),
+                        false,
+                        cx,
+                    )),
+            );
+        }
         if let Some(d) = &b.draft {
             main = main.child(
                 kit.toolbar()
@@ -279,9 +305,9 @@ impl Lab {
             );
         }
         main = main
-            .child(kit.heading("Start with a layout"))
+            .child(kit.heading("Start a local draft"))
             .child(
-                row().gap_3().children(
+                row().items_stretch().gap_3().children(
                     [
                         ("Blank layout", "Build from an empty screen."),
                         ("Sample workspace", "Triage, approvals and dashboard."),
@@ -298,15 +324,16 @@ impl Lab {
                             .p_3()
                             .rounded_md()
                             .bg(rgb(kit.surface))
-                            .child(kit.caption(format!("0{}  /  {}", i + 1, name.to_uppercase())))
-                            .child(kit.secondary(self.blocked(&cmd).unwrap_or_else(|| hint.into())))
-                            .child(self.tool(format!("start-{i}"), "Use layout", cmd, i == 0, cx))
+                            .border_1().border_color(rgb(kit.border))
+                            .child(kit.caption(["EMPTY","EXAMPLE","EXPERIMENT","LIVE COPY"][i]))
+                            .child(kit.secondary(self.blocked(&cmd).unwrap_or_else(|| hint.into())).flex_1())
+                            .child(self.tool(format!("start-{i}"), name, cmd, i == 0, cx))
                     }),
                 ),
             )
             .child(self.reference_apps(cx))
             .child(self.project_controls(cx))
-            .child(kit.heading("Tools and experiments"))
+            .when(self.desk().profile.guidance!=Guidance::Guided,|main|main.child(kit.heading("Other workspaces"))
             .child(
                 row().children(
                     [
@@ -320,9 +347,9 @@ impl Lab {
                     .into_iter()
                     .map(|(tab, name)| self.tool(name, name, Command::Legacy(tab), false, cx)),
                 ),
-            )
+            ))
             .child(kit.secondary(
-                "Local authoring does not change the live application. Publish opens review.",
+                "Classic Builder shares your local draft. Shared draft is separate. Publish opens a review, not an immediate deployment.",
             ));
         let dirty = self.saved_notes != self.notes.read(cx).generation();
         main = main.child(
@@ -395,18 +422,26 @@ impl Lab {
         let kit = d.profile.kit();
         scroll("settings-scroll".into(),stack().p_5().max_w(px(900.)).mx_auto().gap_4()
             .child(kit.title("Workspace preferences"))
+            .child(row().children(experience::SETTINGS.into_iter().enumerate().map(|(i,name)|self.tool(format!("settings-{i}"),name,Command::SettingsSection(i),d.settings_section==i,cx))))
+            .when(d.settings_section==0,|el|el
+            .child(kit.caption("WORKBENCH THEME   /   LOCAL ONLY"))
+            .child(row().children([Appearance::Graphite,Appearance::Paper,Appearance::Contrast].map(|mode|self.tool(format!("appearance-{mode:?}"),format!("{mode:?}"),Command::Appearance(mode),d.profile.appearance==mode,cx))))
+            .child(self.guidance(cx)))
+            .when(d.settings_section==1,|el|el
             .child(self.dock_authoring(cx))
             .child(kit.caption("LOCAL PROFILE"))
             .child(row().children(SLOTS.iter().enumerate().map(|(i,name)|self.tool(*name,*name,Command::Profile(i),d.slot==i,cx))))
             .child(kit.secondary("Save a checkpoint before rearranging panels. Restore and reset affect the workstation, never application data."))
             .child(row().child(self.tool("save","Save arrangement",Command::Save,true,cx))
                 .child(self.tool("restore","Restore saved",Command::Restore,false,cx))
-                .child(self.tool("reset","Reset profile",Command::Reset,false,cx)))
+                .child(self.tool("reset","Reset profile",Command::Reset,false,cx))))
+            .when(d.settings_section==0,|el|el
             .child(kit.caption("CONTROL DENSITY"))
             .child(row().children([Density::Compact,Density::Standard,Density::Comfortable].into_iter()
                 .map(|density|self.tool(format!("{density:?}"),format!("{density:?}"),Command::Density(density),density==d.profile.density,cx))))
-            .child(kit.caption("GRAPHITE   /   ACCENT"))
-            .child(row().child(self.tool("accent",if d.profile.blue{"Sky blue · switch to Crab pink"}else{"Crab pink · switch to Sky blue"},Command::Accent,true,cx)))
+            .child(kit.caption("ACCENT"))
+            .child(row().child(self.tool("accent",if d.profile.blue{"Use theme accent"}else{"Use blue accent"},Command::Accent,true,cx))))
+            .when(d.settings_section==2,|el|el
             .child(kit.caption("KEYBOARD"))
             .child(row().child(self.tool("keyset",if d.profile.alternate_keys{"Palette: Ctrl Shift K"}else{"Palette: Ctrl K"},Command::Keys,false,cx)))
             .child(kit.secondary("Design   /   Insert  /     Duplicate  Ctrl D     Copy  Ctrl C     Paste  Ctrl V     Undo  Ctrl Z     Redo  Ctrl Y"))
@@ -419,13 +454,13 @@ impl Lab {
                         Command::BindActivity(activity,number),assigned==number,cx)
                 })))
             }))
-            .child(kit.caption("CONTROL STATES   /   TAB TO CHECK FOCUS"))
+            ).when(d.settings_section==3,|el|el.child(kit.caption("CONTROL STATES   /   TAB TO CHECK FOCUS"))
             .child(row()
                 .child(self.tool("sample-default","Open Home",Command::Go(Activity::Home),false,cx))
                 .child(self.tool("sample-selected","Settings",Command::Go(Activity::Settings),true,cx))
                 .child(self.tool("sample-undo","Undo",Command::Undo(false),false,cx)))
             .child(row().children([("Ready",Tone::Success),("Pending",Tone::Warning),("Invalid",Tone::Danger),("Unavailable",Tone::Neutral)]
-                .into_iter().map(|(label,tone)|kit.badge(label,tone)))))
+                .into_iter().map(|(label,tone)|kit.badge(label,tone))))))
     }
 
     pub(super) fn pane(&self, pane: Pane, cx: &mut Context<Self>) -> AnyElement {
@@ -532,7 +567,7 @@ impl Lab {
                         format!("layer-{}", n.id),
                         title,
                         Command::Pick(target),
-                        target == d.selection(),
+                        target == d.selection() || self.desk().selection.contains(&n.id),
                         cx,
                     )
                     .flex_1()
@@ -664,7 +699,37 @@ impl Lab {
                 ))
             };
         }
-        if d.section.is_none() || d.node.is_some() {
+        if desk.selection.len() > 1 {
+            return panel
+                .child(kit.heading(format!("{} selected", desk.selection.len())))
+                .child(kit.secondary(
+                    "Group in layout order. A partial selection moves to a new section.",
+                ))
+                .child(row().children(
+                    [Layout::Stack, Layout::Row, Layout::Grid, Layout::Split].map(|layout| {
+                        self.tool(
+                            format!("group-{layout:?}"),
+                            format!("{layout:?}"),
+                            Command::Group(layout),
+                            false,
+                            cx,
+                        )
+                    }),
+                ))
+                .child(
+                    row()
+                        .child(self.tool("copy-group", "Copy", Command::Copy, false, cx))
+                        .child(self.tool(
+                            "duplicate-group",
+                            "Duplicate",
+                            Command::Duplicate,
+                            false,
+                            cx,
+                        ))
+                        .child(self.tool("delete-group", "Remove", Command::Remove, false, cx)),
+                );
+        }
+        if desk.inline.is_none() && (d.section.is_none() || d.node.is_some()) {
             panel = panel
                 .child(kit.heading(d.selected_node().map_or("Screen", |n| n.component.kind())))
                 .child(kit.caption(if d.node.is_some() { "LABEL" } else { "TITLE" }))
@@ -840,7 +905,7 @@ impl Lab {
                 .occlude()
                 .cursor_pointer()
                 .border_1()
-                .border_color(if target == outline {
+                .border_color(if target == outline || desk.selection.contains(&id) {
                     rgb(kit.accent)
                 } else {
                     gpui::rgba(0)
@@ -853,7 +918,7 @@ impl Lab {
                     }),
                 )
                 .on_click(
-                    cx.listener(move |lab, _, w, cx| lab.dispatch(Command::Pick(target), w, cx)),
+                    cx.listener(move |lab, event, w, cx| lab.click_layer(target, event, w, cx)),
                 );
             div()
                 .relative()
@@ -921,10 +986,48 @@ impl Lab {
                 Command::Live(true),
                 bench.preview_data == PreviewData::Live,
                 cx,
-            ));
+            ))
+            .when(!interactive, |el| {
+                el.child(self.tool(
+                    "text-direct",
+                    "+ Text",
+                    Command::Add(Component::Text {
+                        label: "Text".into(),
+                    }),
+                    false,
+                    cx,
+                ))
+            });
         let frame = stack()
             .mx_auto()
             .flex_none()
+            .when(!interactive && width.is_some(), |e| {
+                e.child(
+                    div()
+                        .id("resize-artboard")
+                        .w_full()
+                        .flex()
+                        .justify_end()
+                        .cursor_col_resize()
+                        .border_b_1()
+                        .border_color(rgb(kit.border))
+                        .hover(|s| s.border_color(rgb(kit.accent)))
+                        .child(kit.caption("Drag to resize  ↔"))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |lab, e: &gpui::MouseDownEvent, _, cx| {
+                                let desk = lab.desk_mut();
+                                let initial = (u32::from(width.unwrap()) * zoom as u32 / 100)
+                                    .clamp(280, 3840)
+                                    as u16;
+                                desk.viewport = Some(initial);
+                                desk.zoom = 0;
+                                desk.resizing_canvas = Some((e.position.x.into(), initial));
+                                cx.notify();
+                            }),
+                        ),
+                )
+            })
             .when(desk.project.large, |e| {
                 e.text_size(px(19.)).line_height(px(28.))
             })
@@ -957,7 +1060,51 @@ impl Lab {
             .flex_1()
             .min_h(px(0.))
             .bg(rgb(kit.canvas))
+            .when(!interactive && d.interface.screens.len() > 1, |el| {
+                el.child(self.screen_tabs(d, cx))
+            })
+            .when(desk.inline.is_some(), |el| {
+                el.child(
+                    stack()
+                        .p_2()
+                        .bg(rgb(kit.surface))
+                        .child(kit.caption("EDIT LABEL   /   ENTER TO APPLY   ·   ESC TO CANCEL"))
+                        .child(self.lab_label.clone())
+                        .child(
+                            row()
+                                .child(self.tool(
+                                    "inline-apply",
+                                    "Apply text",
+                                    Command::Rename,
+                                    true,
+                                    cx,
+                                ))
+                                .child(self.tool(
+                                    "inline-cancel",
+                                    "Cancel edit",
+                                    Command::CancelText,
+                                    false,
+                                    cx,
+                                )),
+                        ),
+                )
+            })
             .child(tools)
+            .when(
+                desk.profile.guidance == Guidance::Advanced && !interactive,
+                |el| {
+                    el.child(
+                        kit.caption(format!(
+                            "{}   /   {}   /   Ctrl-click to select · Shift-click for range",
+                            d.interface
+                                .screen(d.screen)
+                                .map_or("", |s| s.title.as_str()),
+                            d.selection_label()
+                        ))
+                        .px_2(),
+                    )
+                },
+            )
             .child(
                 div()
                     .id("desk-canvas")
@@ -1480,7 +1627,7 @@ impl Lab {
         scroll("review-scroll".into(),panel.child(kit.secondary("Publishes the layout, application tools, arrangement, conditions and styling. Briefs and workstation preferences stay private to this device. Rollback does not rewind records.")))
     }
 
-    fn run_history(&self, kit: Tokens) -> Div {
+    pub(super) fn run_history(&self, kit: Tokens) -> Div {
         let desk = self.desk();
         stack().child(kit.caption("RECENT LOCAL CHECKS   /   NEWEST FIRST"))
             .when(desk.evidence.last().is_none_or(|e|e.generation!=desk.generation),|e|e.child(kit.secondary("No current run. Server publication checks are always required.")))
@@ -1507,23 +1654,32 @@ impl Lab {
             .mx_auto()
             .p_4()
             .child(
-                kit.toolbar().child(kit.title("Verification")).child(
-                    row()
-                        .child(self.tool(
-                            "report-details",
-                            "Dependencies and frame",
-                            Command::ReportOnly,
-                            false,
-                            cx,
-                        ))
-                        .child(self.tool(
-                            "copy-results",
-                            "Copy report JSON",
-                            Command::Export,
-                            false,
-                            cx,
-                        )),
-                ),
+                kit.toolbar()
+                    .child(kit.title("Verification"))
+                    .child(self.tool(
+                        "experience",
+                        "Experience",
+                        Command::Experience,
+                        d.experience,
+                        cx,
+                    ))
+                    .child(
+                        row()
+                            .child(self.tool(
+                                "report-details",
+                                "Dependencies and frame",
+                                Command::ReportOnly,
+                                false,
+                                cx,
+                            ))
+                            .child(self.tool(
+                                "copy-results",
+                                "Copy report JSON",
+                                Command::Export,
+                                false,
+                                cx,
+                            )),
+                    ),
             )
             .child(
                 row().children(names.into_iter().enumerate().map(|(i, name)| {
@@ -1537,6 +1693,12 @@ impl Lab {
                     )
                 })),
             );
+        if d.experience {
+            return scroll(
+                "experience-results".into(),
+                panel.child(self.experience_checks(cx)),
+            );
+        }
         if let Some((status, rule, evidence, location)) = visible.get(d.result).copied() {
             panel = panel.child(
                 kit.panel()

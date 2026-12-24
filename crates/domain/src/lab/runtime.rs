@@ -394,16 +394,20 @@ fn execute(
     row: &mut Fields,
     input: &Fields,
     branches: &mut Vec<bool>,
+    observe: &mut impl FnMut(&Step, &Value),
 ) -> std::result::Result<(), String> {
     for s in steps {
         match s {
             Step::Set(k, x) => {
-                row.insert(k.clone(), x.eval(row, input)?);
+                let value = x.eval(row, input)?;
+                observe(s, &value);
+                row.insert(k.clone(), value);
             }
             Step::If { test, yes, no } => {
                 let pass = test.eval(row, input)? == Value::Flag(true);
                 branches.push(pass);
-                execute(if pass { yes } else { no }, row, input, branches)?;
+                observe(s, &Value::Flag(pass));
+                execute(if pass { yes } else { no }, row, input, branches, observe)?;
             }
             Step::Reject(code) => return Err(format!("Workflow refused: {code}")),
         }
@@ -491,6 +495,18 @@ impl State {
         call: &Call,
         admin: bool,
     ) -> std::result::Result<Self, String> {
+        self.inspect_call(module, call, admin, |_, _| {})
+    }
+
+    /// Observe tentative assignments and branch decisions. The caller must
+    /// discard the entire proposed state on error, even after observed steps.
+    pub fn inspect_call(
+        &self,
+        module: &Module,
+        call: &Call,
+        admin: bool,
+        mut observe: impl FnMut(&Step, &Value),
+    ) -> std::result::Result<Self, String> {
         module.verify()?;
         if call.module != module.key || !self.unchanged_since(module, call.record, call.expected) {
             return Err("Stale module revision; reload the record".into());
@@ -534,7 +550,13 @@ impl State {
         if flow.event == Event::Release && row != call.input {
             return Err("Save and review the current record before releasing".into());
         }
-        execute(&flow.steps, &mut row, &call.input, &mut branches)?;
+        execute(
+            &flow.steps,
+            &mut row,
+            &call.input,
+            &mut branches,
+            &mut observe,
+        )?;
         if flow.event == Event::Delete {
             next.rows.remove(&id);
             next.releases.remove(&id);

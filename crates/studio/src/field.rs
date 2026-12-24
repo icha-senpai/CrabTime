@@ -709,6 +709,12 @@ impl Field {
         self
     }
 
+    pub fn set_palette(&mut self, palette: Palette, cx: &mut Context<Self>) {
+        self.palette = palette;
+        self.shapes.borrow_mut().take();
+        cx.notify();
+    }
+
     pub fn with_body_placeholder(mut self, placeholder: &'static str) -> Self {
         self.body_placeholder = placeholder;
         self
@@ -1512,7 +1518,7 @@ impl Field {
         }
     }
 
-    fn select_all(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    pub fn select_all(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.buffer.anchor = 0;
         self.select(self.buffer.units.len(), true, w, cx);
     }

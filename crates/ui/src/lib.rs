@@ -426,6 +426,10 @@ impl Render for Journal {
         let route = self
             .route
             .unwrap_or(if admin { Route::Studio } else { Route::Home });
+        #[cfg(target_arch = "wasm32")]
+        if route != Route::Lab {
+            self.journal_controls(route, admin, window, cx);
+        }
         if let Some(client) = &self.connection.client
             && self.connection.live
             && self.rows.is_some()

@@ -28,15 +28,15 @@ impl From<Theme> for Tokens {
     fn from(theme: Theme) -> Self {
         match theme {
             Theme::AfterHours => Self {
-                canvas: 0x100917,
-                surface: 0x1c1026,
-                inset: 0x140c20,
+                canvas: crate::after_dark::NIGHT,
+                surface: crate::after_dark::PANEL,
+                inset: crate::after_dark::INSET,
                 border: 0x624262,
-                text: 0xffeee8,
-                muted: 0xd2b8d0,
-                accent: 0xff78b0,
-                on_accent: 0x100917,
-                success: 0xa5f4d9,
+                text: crate::after_dark::TEXT,
+                muted: crate::after_dark::MUTED,
+                accent: crate::after_dark::PINK,
+                on_accent: crate::after_dark::NIGHT,
+                success: crate::after_dark::MINT,
                 warning: 0xffc58e,
                 danger: 0xff9caa,
                 space: 16.,
@@ -80,6 +80,23 @@ impl From<Theme> for Tokens {
 }
 
 impl Tokens {
+    pub fn field_palette(self) -> crabtime_studio::Palette {
+        crabtime_studio::Palette {
+            surface: self.inset,
+            border: self.border,
+            accent: self.accent,
+            muted: self.muted,
+            link: self.accent,
+            warning: self.warning,
+            overlay: self.surface,
+            code: self.inset,
+            selection: if self.canvas > 0x808080 {
+                0xe3c9af
+            } else {
+                0x483950
+            },
+        }
+    }
     pub fn selection_ink(self) -> u32 {
         self.accent
     }

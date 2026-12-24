@@ -8,8 +8,11 @@ to publish a module, change the shared Journal or activate a release.
 
 ## Current guides
 
+See the [UX initiative, baseline audit and acceptance scorecard](ux-initiative.md).
+
 | I want to… | Start here | Scope |
 | --- | --- | --- |
+| Test load, revocation and interrupted sessions | [Operational readiness](operational-readiness.md) | 100-client recovery, Studio write guards and known limits |
 | Understand the technical claims or reproduce a result | [SpaceTimeDB and GPUI FAQ](faq.md) | Architecture, contention, snapshot costs, browser rendering and open tests |
 | Write, collaborate, preview or publish an article | [Journal and Studio](blog.md) | Draft privacy, editor credentials, conflicts, article publishing and upgrades |
 | Arrange tools, edit a canvas or publish an application | [Workbench guide](workbench-guide.md) | Activity shell, commands, project slots, publication boundaries and phase coverage |

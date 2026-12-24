@@ -22,6 +22,7 @@ uses the same editor but has separate, local-only storage.
 - **Save private draft** stores the working copy privately. **Preview** shows the post as a reader will see it; only **Publish now** updates the public feed. A draft does not need to be saved separately before publishing. Saving without publishing leaves the previously published version unchanged.
 - Choose **Library** in Studio to open a separate, searchable page with the same cards as the public journal. Cards distinguish private drafts, live posts, and posts with unpublished changes. A post with unpublished changes shows the live excerpt, labeled as such. Choose **Back to Studio** to keep working on your current draft; browsing the library does not discard it. Studio, Preview, and **View live** use the same responsive article width and body typography. Word count, block count, and estimated reading time are informational.
 - CrabTime does not impose a title length, block count, per-block length, or total document size cap. Titles still need to be single-line, and publishing requires a title and text or an image. Browser memory, SpaceTimeDB transport, and any proxy you deploy can still impose practical limits.
+- The server checks the same **2 MiB per image** limit as the picker for full saves, publication and patched blocks. Older documents remain readable. If an older attachment exceeds the limit, replace or remove it before resaving that block or submitting the full document.
 
 ### Working in the same draft
 

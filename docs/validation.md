@@ -119,8 +119,8 @@ what clients subscribe to, not from the change in retry count.
   also checked 100 publications, 100 notes and counter 100.
 - This is **not** a mathematically minimal payload. First-use feeds remain
   mounted for replay and background work. A user who browses every surface
-  can still accumulate all feeds. Authenticated clients still ask for editor
-  projections (permission-filtered); readers still receive all public bodies;
+  can still accumulate all feeds. The [operational pass](operational-readiness.md)
+  subsequently gated editor feed setup on server-confirmed access. Readers still receive all public bodies;
   the Sandbox receives more than the visible 25 notes. Next compare article
   metadata plus selected bodies, scoped presence and bounded recent notes.
   Measure server CPU separately before removing whole-module validation.
@@ -181,7 +181,8 @@ $env:CRABTIME_DATABASE = 'crabtime-faq-test'
 $env:CRABTIME_SPACETIME_URI = 'http://127.0.0.1:49523'
 $run = "target/probe-$([guid]::NewGuid().ToString('N'))"
 $release = 'target/wasm32-unknown-unknown/release'
-cargo build --locked --offline --release -p crabtime-web -p crabtime-server --target wasm32-unknown-unknown
+cargo build --locked --offline --release -p crabtime-web --target wasm32-unknown-unknown
+cargo build --locked --offline --release -p crabtime-server --target wasm32-unknown-unknown
 target/after-dark-tools/bin/wasm-bindgen.exe --target web --no-typescript --out-name crabtime --out-dir "$run/web" "$release/crabtime_web.wasm"
 Copy-Item apps/web/index.html "$run/web"
 .\scripts\optimize-web.ps1 -Web "$run/web"

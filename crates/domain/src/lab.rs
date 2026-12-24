@@ -438,7 +438,7 @@ fn insert_id(ids: &mut BTreeSet<u16>, id: u16) -> Result<(), &'static str> {
     Ok(())
 }
 
-fn validate_label(label: &str) -> Result<(), &'static str> {
+pub fn validate_label(label: &str) -> Result<(), &'static str> {
     if label.trim().is_empty()
         || label.chars().count() > MAX_LABEL_CHARS
         || label.chars().any(char::is_control)

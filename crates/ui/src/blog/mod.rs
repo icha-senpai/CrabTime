@@ -357,6 +357,81 @@ impl Journal {
         }
     }
 
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn journal_controls(
+        &self,
+        route: Route,
+        admin: bool,
+        w: &Window,
+        cx: &Context<Self>,
+    ) {
+        let frame = crate::lab::access::Frame::<Self>::default();
+        frame
+            .status
+            .replace(format!("{route:?} · {}", self.connection.status));
+        if self.inspection_report.is_some() {
+            frame.add("Back to Studio", None, true, |j, _, cx| {
+                j.inspection_report = None;
+                cx.notify();
+            });
+        } else {
+            for (label, destination) in [
+                ("Home", Route::Home),
+                ("Archive", Route::Archive),
+                ("Lab", Route::Lab),
+                ("Studio", Route::Studio),
+                ("Library", Route::StudioLibrary),
+            ] {
+                if admin || !matches!(destination, Route::Studio | Route::StudioLibrary) {
+                    frame.add(label, None, true, move |j, _, cx| {
+                        j.navigate(destination, cx)
+                    });
+                }
+            }
+            if let Some(rows) = &self.rows {
+                if matches!(route, Route::Home | Route::Archive) {
+                    for article in &rows.published {
+                        let id = article.id;
+                        frame.add(&article.title, None, true, move |j, _, cx| {
+                            j.navigate(Route::Article(id), cx)
+                        });
+                    }
+                }
+                if admin && matches!(route, Route::Studio | Route::StudioLibrary) {
+                    let switching = self.editor.as_ref().is_none_or(|e| e.can_restart(cx));
+                    frame.add("New post", None, switching, |j, w, cx| {
+                        j.new_blog_draft(&ClickEvent::default(), w, cx)
+                    });
+                    if route == Route::StudioLibrary {
+                        for draft in &rows.drafts {
+                            let id = draft.id;
+                            frame.add(
+                                &format!("Edit {}", draft.title),
+                                None,
+                                switching,
+                                move |j, w, cx| {
+                                    if j.editor.as_ref().is_none_or(|e| e.can_restart(cx)) {
+                                        j.open_entry(id, w, cx);
+                                    }
+                                },
+                            );
+                        }
+                    } else if let Some(editor) = &self.editor {
+                        for (name, field) in
+                            [("Title", &editor.title), ("Article body", &editor.body)]
+                        {
+                            let focus = field.read(cx).focus.clone();
+                            frame.add(name, Some(field.read(cx).text()), true, move |_, w, cx| {
+                                w.focus(&focus, cx)
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        frame.finish(w, cx);
+    }
+
     fn new_blog_draft(&mut self, click: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
         if click.click_count() > 1
             || self
@@ -517,7 +592,7 @@ impl Journal {
     }
 
     fn choose_picture(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        const MAX_BYTES: u32 = 2 * 1024 * 1024;
+        use crabtime_domain::blog::MAX_IMAGE_BYTES as MAX_BYTES;
         let Some(editor) = &mut self.editor else {
             return;
         };

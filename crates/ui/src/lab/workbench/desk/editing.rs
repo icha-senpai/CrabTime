@@ -10,6 +10,19 @@ pub(super) enum Fragment {
 }
 
 impl Fragment {
+    fn selected(d: &Draft, ids: &[u16]) -> Option<Self> {
+        if ids.len() < 2 {
+            return Self::selection(d);
+        }
+        let mut group = d
+            .interface
+            .screen(d.screen)?
+            .sections
+            .get(d.selected_section_index()?)?
+            .clone();
+        group.nodes.retain(|n| ids.contains(&n.id));
+        (group.nodes.len() == ids.len()).then_some(Self::Section(group))
+    }
     fn selection(d: &Draft) -> Option<Self> {
         if let Some(node) = d.selected_node() {
             return Some(Self::Component(node.component.clone()));
@@ -200,22 +213,35 @@ impl Lab {
         let Some(d) = self.dynamic_lab.workbench.draft.as_ref() else {
             return;
         };
-        let text = self.lab_label.read(cx).text();
-        if matches!(cmd, Command::Rename)
-            && (text.trim().is_empty()
-                || text.trim().len() > crabtime_domain::lab::MAX_REVISION_BYTES)
-        {
-            self.desk_mut().note = "Enter a nonempty label that fits the layout".into();
-            return;
-        }
+        let ids = self.desk().selection.clone();
         match cmd {
-            Command::Undo(redo) => self.history(redo, cx),
-            Command::Copy => {
-                if let Some(fragment) = Fragment::selection(d) {
+            Command::Undo(redo) => {
+                self.desk_mut().selection.clear();
+                self.history(redo, cx)
+            }
+            Command::Copy | Command::Cut => {
+                if let Some(fragment) = Fragment::selected(d, &ids) {
                     cx.write_to_clipboard(ClipboardItem::new_string(fragment.encode()));
                     self.desk_mut().clipboard = Some(fragment);
                     self.desk_mut().note = "Copied selection".into();
+                    if matches!(cmd, Command::Cut) {
+                        self.edit_command(Command::Remove, window, cx);
+                        self.desk_mut().note = "Cut selection · Ctrl+Z to undo".into();
+                    }
                 }
+            }
+            Command::Remove if ids.len() > 1 => {
+                self.edit_lab_draft(
+                    |d| {
+                        if let Some(section) = d.section_mut() {
+                            section.nodes.retain(|n| !ids.contains(&n.id));
+                            d.node = None;
+                        }
+                    },
+                    true,
+                    cx,
+                );
+                self.desk_mut().selection.clear();
             }
             Command::Paste => {
                 if let Some(text) = cx.read_from_clipboard().and_then(|v| v.text()) {
@@ -257,7 +283,7 @@ impl Lab {
                     Command::Add(c) => Fragment::Component(c),
                     Command::Import(f) => f,
                     _ => {
-                        let Some(f) = Fragment::selection(d) else {
+                        let Some(f) = Fragment::selected(d, &ids) else {
                             return;
                         };
                         f
@@ -265,6 +291,7 @@ impl Lab {
                 };
                 match d.paste(fragment, external) {
                     Ok(next) => {
+                        self.desk_mut().selection.clear();
                         self.edit_lab_draft(|d| *d = next, true, cx);
                         if let Some(c) = inserted {
                             let recent = &mut self.desk_mut().recent;
@@ -293,7 +320,6 @@ impl Lab {
                     }
                     Command::Tone(t) => draft.tone(t),
                     Command::Theme(theme) => draft.interface.theme = theme,
-                    Command::Rename => draft.label(text.trim().into()),
                     _ => {}
                 },
                 true,
@@ -306,6 +332,19 @@ impl Lab {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn multi_copy_keeps_layout_order_and_does_not_accept_stale_ids() {
+        let mut d = Draft::new(presentation_example(), 1);
+        let section = &d.interface.screens[0].sections[0];
+        d.section = Some(section.id);
+        d.node = Some(section.nodes[0].id);
+        let ids = [section.nodes[1].id, section.nodes[0].id];
+        let Some(Fragment::Section(group)) = Fragment::selected(&d, &ids) else {
+            panic!("missing selection")
+        };
+        assert_eq!(group.nodes[0].id, ids[1]);
+        assert!(Fragment::selected(&d, &[ids[0], u16::MAX]).is_none());
+    }
     #[test]
     fn failed_paste_does_not_consume_ids_or_mutate_sections() {
         let mut d = Draft::new(workspace_example(), 6);

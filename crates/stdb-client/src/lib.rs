@@ -24,8 +24,9 @@ pub use lab::{
 pub use modules::ModuleSnapshot;
 use spacetimedb_sdk::{DbContext, NextReconnect, Table, TableWithPrimaryKey};
 use std::cell::Cell;
+use std::collections::BTreeSet;
 use std::sync::{
-    Arc, OnceLock,
+    Arc, Mutex, OnceLock,
     atomic::{AtomicBool, Ordering},
     mpsc,
 };
@@ -41,6 +42,60 @@ pub const DATABASE: &str = match option_env!("CRABTIME_DATABASE") {
     None => "crabtime-journal",
 };
 pub const VISIBLE_NOTES: usize = 25;
+
+// Notes are append-only. Keep a bounded index, not another copy of the
+// contents. Snapshot order is unspecified; a delete invalidates the index
+// so that a replay or future retention policy can refill the visible window.
+#[derive(Default)]
+struct RecentNotes {
+    ids: BTreeSet<u64>,
+    invalid: bool,
+}
+impl RecentNotes {
+    fn insert(&mut self, id: u64) {
+        self.ids.insert(id);
+        if self.ids.len() > VISIBLE_NOTES {
+            self.ids.pop_first();
+        }
+    }
+    fn visible(&mut self, conn: &DbConnection) -> Vec<NoteRow> {
+        let table = conn.db.notes();
+        if self.invalid {
+            self.ids.clear();
+            for row in table.iter() {
+                self.insert(row.id);
+            }
+            self.invalid = false;
+        }
+        self.ids
+            .iter()
+            .rev()
+            .filter_map(|id| table.id().find(id))
+            .map(|row| NoteRow {
+                id: row.id,
+                author: row.author.to_hex().to_string(),
+                text: row.text,
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod recent_tests {
+    use super::*;
+    #[test]
+    fn note_index_is_bounded_even_for_out_of_order_replay() {
+        let mut notes = RecentNotes::default();
+        for id in (1..=10_000).rev().chain(1..=10_000) {
+            notes.insert(id);
+            assert!(notes.ids.len() <= VISIBLE_NOTES);
+        }
+        assert_eq!(
+            notes.ids.into_iter().collect::<Vec<_>>(),
+            (9976..=10_000).collect::<Vec<_>>()
+        );
+    }
+}
 
 pub struct NoteRow {
     pub id: u64,
@@ -107,6 +162,7 @@ pub struct Peer {
 
 /// Exactly one caller drives `next_update`. Reducer invocations only enqueue work.
 pub struct Client {
+    recent: Arc<Mutex<RecentNotes>>,
     conn: DbConnection,
     events: mpsc::Receiver<Event>,
     emit: mpsc::Sender<Event>,
@@ -121,6 +177,7 @@ pub struct Client {
     modules: modules::Feed,
     shared: lab::Feed,
     prepared_catalog: Cell<bool>,
+    editor_subscribed: Cell<bool>,
     rows_ready: Cell<bool>,
     reading: Cell<bool>,
     sandbox: Cell<bool>,
@@ -139,6 +196,7 @@ impl Client {
     }
 
     async fn start(token: Option<String>, eager: bool) -> Result<Self, String> {
+        let recent = Arc::new(Mutex::new(RecentNotes::default()));
         let (emit, events) = mpsc::channel();
         let dirty = Arc::new(AtomicBool::new(false));
         let cursor_dirty = Arc::new(AtomicBool::new(false));
@@ -150,7 +208,6 @@ impl Client {
         let native = lab::Feed::default();
         let modules = modules::Feed::default();
         let shared = lab::Feed::default();
-        let with_editor = token.is_some();
         let bearer = Arc::new(token.clone().map(OnceLock::from).unwrap_or_default());
         let builder = DbConnection::builder()
             .with_uri(HOST)
@@ -165,14 +222,8 @@ impl Client {
                 }
             })
             .on_connect({
-                let (emit, dirty, cursor_dirty, cursor_live) = (
-                    emit.clone(),
-                    dirty.clone(),
-                    cursor_dirty.clone(),
-                    cursor_live.clone(),
-                );
-                let names_live = names_live.clone();
-                let catalog = draft_feed.catalog.clone();
+                let recent = recent.clone();
+                let (emit, dirty) = (emit.clone(), dirty.clone());
                 let lab = lab.clone();
                 let workbench = workbench.clone();
                 let native = native.clone();
@@ -194,7 +245,18 @@ impl Client {
                     });
                     conn.db.notes().on_insert({
                         let dirty = dirty.clone();
-                        move |_, _| dirty.store(true, Ordering::Relaxed)
+                        let recent = recent.clone();
+                        move |_, row| {
+                            recent.lock().unwrap().insert(row.id);
+                            dirty.store(true, Ordering::Relaxed);
+                        }
+                    });
+                    conn.db.notes().on_delete({
+                        let dirty = dirty.clone();
+                        move |_, _| {
+                            recent.lock().unwrap().invalid = true;
+                            dirty.store(true, Ordering::Relaxed);
+                        }
                     });
                     let changed = |dirty: &Arc<AtomicBool>| {
                         let dirty = dirty.clone();
@@ -234,45 +296,6 @@ impl Client {
                     conn.db.published_post().on_insert(move |_, _| signal());
                     let signal = changed(&dirty);
                     conn.db.published_post().on_update(move |_, _, _| signal());
-                    if with_editor {
-                        draft_feed::subscribe_catalog(conn, catalog, dirty.clone());
-                        let signal = changed(&cursor_dirty);
-                        conn.db.editor_cursors().on_insert(move |_, _| signal());
-                        let signal = changed(&cursor_dirty);
-                        conn.db.editor_cursors().on_update(move |_, _, _| signal());
-                        let signal = changed(&cursor_dirty);
-                        conn.db.editor_cursors().on_delete(move |_, _| signal());
-                        // Separate subscription so an older module still serves the journal.
-                        let ready = changed(&cursor_dirty);
-                        conn.subscription_builder()
-                            .on_applied(move |_| {
-                                cursor_live.store(true, Ordering::Relaxed);
-                                ready();
-                            })
-                            .on_error(|_, _| {})
-                            .add_query(|q| q.from.editor_cursors())
-                            .subscribe();
-                        let signal = changed(&cursor_dirty);
-                        conn.db.editor_names().on_insert(move |_, _| signal());
-                        let signal = changed(&cursor_dirty);
-                        conn.db.editor_names().on_update(move |_, _, _| signal());
-                        let signal = changed(&cursor_dirty);
-                        conn.db.editor_names().on_delete(move |_, _| signal());
-                        let ready = changed(&cursor_dirty);
-                        conn.subscription_builder()
-                            .on_applied(move |_| {
-                                names_live.store(true, Ordering::Relaxed);
-                                ready();
-                            })
-                            .on_error(|_, _| {})
-                            .add_query(|q| q.from.editor_names())
-                            .subscribe();
-                        conn.subscription_builder()
-                            .on_error(|_, _| {})
-                            .add_query(|q| q.from.draft_patch_support())
-                            .subscribe();
-                    }
-
                     // `on_applied` fires once for the initial snapshot and again after SDK
                     // replay. Neither the initial handshake nor socket reconnection means live.
                     let initial = conn
@@ -366,6 +389,7 @@ impl Client {
         })?;
 
         Ok(Self {
+            recent,
             conn,
             emit,
             events,
@@ -380,6 +404,7 @@ impl Client {
             modules,
             shared,
             prepared_catalog: Cell::new(false),
+            editor_subscribed: Cell::new(false),
             rows_ready: Cell::new(false),
             reading: Cell::new(eager),
             sandbox: Cell::new(eager),
@@ -429,6 +454,57 @@ impl Client {
         self.shared.subscribe_shared(&self.conn);
     }
 
+    // A saved session authenticates readers too. Only mount the editor feeds
+    // after the server grants access. SDK replay owns existing subscriptions.
+    fn subscribe_editor(&self) {
+        let conn = &self.conn;
+        draft_feed::subscribe_catalog(conn, self.draft_feed.catalog.clone(), self.dirty.clone());
+        let dirty = self.cursor_dirty.clone();
+        let changed = move || dirty.store(true, Ordering::Relaxed);
+        let signal = changed.clone();
+        conn.db.editor_cursors().on_insert(move |_, _| signal());
+        let signal = changed.clone();
+        conn.db.editor_cursors().on_update(move |_, _, _| signal());
+        let signal = changed.clone();
+        conn.db.editor_cursors().on_delete(move |_, _| signal());
+        let signal = changed.clone();
+        conn.db.editor_names().on_insert(move |_, _| signal());
+        let signal = changed.clone();
+        conn.db.editor_names().on_update(move |_, _, _| signal());
+        let signal = changed.clone();
+        conn.db.editor_names().on_delete(move |_, _| signal());
+        // Keep optional capabilities independent for older servers.
+        let ready = self.cursor_live.clone();
+        let signal = changed.clone();
+        conn.subscription_builder()
+            .on_applied(move |_| {
+                ready.store(true, Ordering::Relaxed);
+                signal();
+            })
+            .on_error(|_, _| {})
+            .add_query(|q| q.from.editor_cursors())
+            .subscribe();
+        let ready = self.names_live.clone();
+        conn.subscription_builder()
+            .on_applied(move |_| {
+                ready.store(true, Ordering::Relaxed);
+                changed();
+            })
+            .on_error(|_, _| {})
+            .add_query(|q| q.from.editor_names())
+            .subscribe();
+        let dirty = self.dirty.clone();
+        conn.subscription_builder()
+            .on_applied(move |_| dirty.store(true, Ordering::Relaxed))
+            .on_error(|_, _| {})
+            .add_query(|q| q.from.draft_patch_support())
+            .subscribe();
+    }
+
+    fn editor_access(&self) -> bool {
+        self.rows_ready.get() && self.conn.db.blog_access().iter().any(|row| row.admin)
+    }
+
     pub async fn next_update(&self) -> Update {
         loop {
             let ended = self.conn.advance_one_message_async().await.is_err();
@@ -444,6 +520,7 @@ impl Client {
                 match event {
                     Event::Live => self.rows_ready.set(true),
                     Event::Replaying { .. } => {
+                        self.recent.lock().unwrap().invalid = true;
                         self.prepared_catalog.set(false);
                         self.rows_ready.set(false);
                         self.draft_feed.replaying();
@@ -454,11 +531,17 @@ impl Client {
                     _ => {}
                 }
             }
-            if self.rows_ready.get()
-                && self.draft_feed.compact()
-                && self.conn.db.blog_access().iter().any(|row| row.admin)
-                && !self.prepared_catalog.replace(true)
-            {
+            let editor = self.editor_access();
+            if editor && !self.editor_subscribed.replace(true) {
+                self.subscribe_editor();
+            }
+            // Only a confirmed negative grant clears the active draft. A
+            // transport loss must retain its watch for automatic replay.
+            if self.rows_ready.get() && !editor && self.editor_subscribed.get() {
+                self.watch_draft(None);
+                self.prepared_catalog.set(false);
+            }
+            if editor && self.draft_feed.compact() && !self.prepared_catalog.replace(true) {
                 let _ = self.conn.reducers.prepare_draft_catalog();
             }
             // Optional catalog and block subscriptions can replay before
@@ -469,6 +552,9 @@ impl Client {
             // Presence changes frequently; don't clone every draft and published
             // document when the only thing that moved was a caret.
             let cursors = self.cursor_dirty.swap(false, Ordering::Relaxed).then(|| {
+                if !editor {
+                    return Vec::new();
+                }
                 let names = self.conn.db.editor_names();
                 self.conn
                     .db
@@ -516,20 +602,15 @@ impl Client {
 
     fn rows(&self) -> Rows {
         let notes = self.conn.db.notes();
-        let mut rows: Vec<_> = notes.iter().collect();
-        rows.sort_unstable_by_key(|row| std::cmp::Reverse(row.id));
-        let recent_notes = rows
-            .into_iter()
-            .take(VISIBLE_NOTES)
-            .map(|row| NoteRow {
-                id: row.id,
-                author: row.author.to_hex().to_string(),
-                text: row.text,
-            })
-            .collect();
+        let recent_notes = self.recent.lock().unwrap().visible(&self.conn);
         let mut published: Vec<_> = self.conn.db.published_post().iter().collect();
         published.sort_unstable_by_key(|post| std::cmp::Reverse((post.published_at, post.id)));
-        let mut drafts = self.draft_feed.headers(&self.conn);
+        let blog_admin = self.editor_access();
+        let mut drafts = if blog_admin {
+            self.draft_feed.headers(&self.conn)
+        } else {
+            Vec::new()
+        };
         drafts.sort_unstable_by(|a, b| a.title.cmp(&b.title).then(a.id.cmp(&b.id)));
         let open_draft = self.draft_feed.active_draft(&self.conn, &drafts);
         Rows {
@@ -542,7 +623,7 @@ impl Client {
                 .map(|row| row.value),
             note_count: notes.count(),
             recent_notes,
-            blog_admin: self.conn.db.blog_access().iter().any(|row| row.admin),
+            blog_admin,
             drafts,
             open_draft,
             published,
@@ -550,10 +631,16 @@ impl Client {
     }
 
     pub fn watch_draft(&self, id: Option<u128>) {
+        if id.is_some() && !self.editor_access() {
+            return;
+        }
         self.draft_feed.watch(id, &self.conn, &self.dirty);
     }
 
     pub fn cached_draft(&self, header: &DraftHeader) -> Option<Draft> {
+        if !self.editor_access() {
+            return None;
+        }
         self.draft_feed.cached_draft(&self.conn, header)
     }
 
@@ -620,11 +707,13 @@ impl Client {
     }
 
     pub fn draft_patches_available(&self) -> bool {
-        self.conn
-            .db
-            .draft_patch_support()
-            .iter()
-            .any(|row| row.version == 1)
+        self.editor_access()
+            && self
+                .conn
+                .db
+                .draft_patch_support()
+                .iter()
+                .any(|row| row.version == 1)
     }
 
     pub fn patch_draft(&self, id: u128, base_revision: u64, changes: String) -> Result<(), String> {
@@ -678,11 +767,11 @@ impl Client {
     }
 
     pub fn collaboration_available(&self) -> bool {
-        self.cursor_live.load(Ordering::Relaxed)
+        self.editor_access() && self.cursor_live.load(Ordering::Relaxed)
     }
 
     pub fn editor_names_available(&self) -> bool {
-        self.names_live.load(Ordering::Relaxed)
+        self.editor_access() && self.names_live.load(Ordering::Relaxed)
     }
 
     pub fn set_editor_name(&self, name: String) -> bool {
