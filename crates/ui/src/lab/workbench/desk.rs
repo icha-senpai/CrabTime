@@ -1,6 +1,7 @@
 //! Activity shell over the existing Lab model. Nothing here creates a client
 //! or gives an authored button access to a workstation command.
 mod editing;
+mod modules;
 mod panels;
 mod project;
 mod shell;
@@ -173,6 +174,7 @@ pub(super) struct Desk {
     evidence: Vec<Run>,
     brief: bool,
     project_mode: bool,
+    runtime: modules::Runtime,
     project: project::Tools,
     project_slot: usize,
     project_dock: Dock,
@@ -199,6 +201,9 @@ struct Run {
 }
 
 impl Desk {
+    pub(super) fn has_form(&self) -> bool {
+        self.runtime.form.is_some()
+    }
     pub(super) fn mark_published(&mut self) {
         self.project_dirty = false;
     }
@@ -207,6 +212,7 @@ impl Desk {
         self.project_dock = app.dock;
     }
     pub(super) fn new_document(&mut self) {
+        self.runtime = Default::default();
         self.undo.clear();
         self.session = self.session.wrapping_add(1);
         self.redo.clear();
@@ -235,7 +241,7 @@ impl Desk {
         self.generation = self.generation.wrapping_add(1);
     }
     pub(super) fn project_can_restart(&self) -> bool {
-        !self.project_dirty
+        !self.project_dirty && self.runtime.form.is_none()
     }
     fn dock(&self) -> Dock {
         if self.project_mode {
@@ -291,6 +297,8 @@ impl Desk {
 
 #[derive(Clone, Debug)]
 enum Command {
+    Module(modules::Edit),
+    Form(modules::FormAction),
     Go(Activity),
     Back,
     Legacy(Tab),
@@ -365,9 +373,10 @@ enum Command {
 
 impl Workbench {
     pub(super) fn refresh_live_project(&mut self, interface: &Interface) {
-        if let Some(live) = self.live.take()
+        if let Some(mut live) = self.live.take()
             && let Some(app) = interface.project.clone()
         {
+            let form = live.runtime.form.take();
             let mut next = Desk {
                 focus: live.focus,
                 profile: live.profile,
@@ -377,6 +386,7 @@ impl Workbench {
                 ..Default::default()
             };
             next.load_tools(app);
+            next.runtime.form = form;
             self.live = Some(next);
         }
     }
@@ -558,6 +568,13 @@ impl Lab {
         let bench = &self.dynamic_lab.workbench;
         let d = self.desk();
         match command {
+            Command::Module(_) if bench.publication.is_sending() => {
+                Some("Waiting for publication".into())
+            }
+            Command::Form(action) => self.form_block(action),
+            Command::Project(project::Operation::Exit) if d.runtime.form.is_some() => {
+                Some("Close or discard the open form first".into())
+            }
             Command::Project(op) => self.project_block(op),
             Command::Detach if d.project_mode => {
                 Some("Open a separate layout preview from Design".into())
@@ -700,8 +717,20 @@ impl Lab {
             self.goto(Activity::Design, true, cx);
         }
         if !confirmed
-            && (matches!(cmd, Remove | Reset | Publish | Import(_))
-                || matches!(cmd, SaveBrief | DiscardBrief)
+            && (matches!(
+                cmd,
+                Remove
+                    | Reset
+                    | Publish
+                    | Import(_)
+                    | Module(
+                        modules::Edit::Start(_)
+                            | modules::Edit::Detach(_)
+                            | modules::Edit::ApplyDock
+                            | modules::Edit::Install(_)
+                    )
+                    | Form(modules::FormAction::Run(_))
+            ) || matches!(cmd, SaveBrief | DiscardBrief)
                 || matches!(
                     cmd,
                     Project(
@@ -759,6 +788,8 @@ impl Lab {
                 self.saved_notes = self.notes.read(cx).generation();
             }
             Project(op) => self.project_action(op, window, cx),
+            Module(op) => self.edit_module(op, window, cx),
+            Form(op) => self.form_action(op, cx),
             Condition(id, rule) => {
                 let d = self.desk_mut();
                 d.project_dirty = true;

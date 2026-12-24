@@ -5,6 +5,10 @@ returns to the existing workspace. **Home → Classic Builder** uses the same
 working draft, not a copy. The shared human–agent draft is a separate feature.
 Opening Workbench does not publish, migrate a database or create a second client.
 
+For the app starters, private records, schema editor and workflow interpreter,
+see [Application modules](application-modules.md). These require the updated
+SpaceTimeDB module for live use. Run application simulates module records.
+
 ## Try a complete local workflow
 
 1. Choose **Sample workspace → Use layout**. Choose **Layers** and select
@@ -120,7 +124,7 @@ These are implementation boundaries, not sign-off against the
 | 4 | Typed Workbench dispatcher, palette, shortcuts and conflict checks | Unified registration across hosts, generalized argument prompts and automation policies |
 | 5 | Home, activities, history, pinning, status and classic fallback | Cross-host history and comprehensive revocation scenarios |
 | 6 | Canvas selection, layer editing, insertion, drag/drop, clipboard, history and width presets | Rendered component thumbnails, true magnification and full conflict/presentation regression matrix |
-| 7 | Sources, rows, consumers, schema launcher, flow views, published rules, themes and variants | Integrated relationship and migration editing, general typed workflows, asset provenance and migration recheck |
+| 7 | Sources, typed module fields, parent references, additive migration, conditional workflows, flow views, themes and variants | Cross-module transactions, external events, asset provenance and general migration mapping |
 | 8 | Results, Locate, graph and frame, recent counts, timing chart and layout review | In-app pixel diffs, network and frame timelines, durable evidence and separate deployment approval lanes |
 | 9 | Studio focus, formatting, outline, details, media summary and second editor host | Shared docking and commands, revision history UI and full collaborative/IME regressions |
-| 10 | Local slots, profiles, activity shortcuts, reusable app panels and validation | General capability registration, reusable graph authoring and complete recovery testing |
+| 10 | Local slots, profiles, activity shortcuts and reversible Design/application dock transfer | Editing Workbench features beyond panel geometry, general capability registration and complete recovery testing |

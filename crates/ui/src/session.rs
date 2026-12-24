@@ -267,6 +267,7 @@ impl Session {
         if update.lab.is_some()
             || update.workbench.is_some()
             || update.native.is_some()
+            || update.modules.is_some()
             || update.shared.is_some()
         {
             let _ = self.lab.update(cx, |lab, cx| {
@@ -274,6 +275,7 @@ impl Session {
                     update.lab,
                     update.workbench,
                     update.native,
+                    update.modules,
                     update.shared,
                     cx,
                 );

@@ -4,6 +4,7 @@ mod kit;
 pub use kit::*;
 pub mod dock;
 pub mod project;
+pub mod runtime;
 pub mod shared;
 pub mod skin;
 
@@ -300,6 +301,11 @@ impl Interface {
 
     pub fn publication_payload(&self) -> Result<String, &'static str> {
         let payload = self.encode()?;
+        if let Some(app) = &self.project {
+            for module in &app.tools.modules {
+                module.verify()?;
+            }
+        }
         if self.reachable_screens().len() != self.screens.len() {
             return Err("Unreachable screen: add navigation from home or enable screen tabs");
         }

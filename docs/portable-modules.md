@@ -1,5 +1,9 @@
 # Portable CrabTime modules: Studio to Horizon 2
 
+The [application module runtime](application-modules.md) implements a bounded
+record, form and workflow contract. Its Document field uses the Studio editor.
+That is not the full publishing, media and collaboration package described below.
+
 **Status: design direction and roadmap, not an implemented module API.** See
 [App architecture](app-architecture.md) for what runs today and
 [Studio and publishing](blog.md) for the existing Journal behavior.

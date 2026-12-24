@@ -131,7 +131,9 @@ impl Lab {
             cmd,
             Command::Project(
                 Operation::Exit | Operation::Sort | Operation::Select(_) | Operation::Commands
-            ) | Command::Panel(_)
+            ) | Command::Form(_)
+                | Command::Confirm
+                | Command::Panel(_)
                 | Command::Options(_)
                 | Command::Place(..)
                 | Command::Resize(..)
@@ -147,9 +149,14 @@ impl Lab {
 
     pub(super) fn project_block(&self, op: &Operation) -> Option<String> {
         match op {
-            Operation::Save | Operation::Copy | Operation::Run => {
-                self.package().err().map(str::to_owned)
-            }
+            Operation::Run => self
+                .dynamic_lab
+                .workbench
+                .publication_interface()
+                .and_then(|app| app.publication_payload())
+                .err()
+                .map(str::to_owned),
+            Operation::Save | Operation::Copy => self.package().err().map(str::to_owned),
             Operation::Open(_) | Operation::Accept
                 if self.dynamic_lab.workbench.publication.is_sending() =>
             {
@@ -195,6 +202,8 @@ impl Lab {
         match op {
             DiscardTools => {
                 let d = self.desk_mut();
+                d.runtime = Default::default();
+                d.generation = d.generation.wrapping_add(1);
                 d.project = Default::default();
                 d.project_dock = Default::default();
                 d.project_dirty = false;
@@ -282,6 +291,7 @@ impl Lab {
                 self.command_query
                     .update(cx, |field, cx| field.clear(w, cx));
                 let b = &mut self.dynamic_lab.workbench;
+                b.desk.preview = false;
                 b.desk.project_mode = true;
                 b.desk.project_dock = p.dock;
                 b.preview_view.screen = Some(p.layout.home);
@@ -394,11 +404,13 @@ impl Lab {
         let current = view.screen.unwrap_or(data.interface.home);
         renderer.project = Some((&desk.project, source));
         if pane == Pane::Editor {
-            return shell::stack().child(
-                renderer
-                    .inspect(&self.verification.frame)
-                    .interface(data.interface),
-            );
+            return shell::stack()
+                .child(self.module_surface(current, cx))
+                .child(
+                    renderer
+                        .inspect(&self.verification.frame)
+                        .interface(data.interface),
+                );
         }
         let mut panel = shell::stack().child(kit.caption(Tools::name(pane).to_uppercase()));
         if pane == Pane::Layers || pane == Pane::Library {

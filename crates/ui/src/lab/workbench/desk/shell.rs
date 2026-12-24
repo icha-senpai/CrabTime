@@ -120,6 +120,30 @@ impl Lab {
             );
         }
         if let Some(draft) = &self.dynamic_lab.workbench.draft {
+            if !d.project_mode {
+                for t in crabtime_domain::lab::runtime::Template::ALL {
+                    items.push((
+                        format!("Mount module   /   {}", t.name()),
+                        Command::Module(modules::Edit::Add(t)),
+                    ));
+                }
+                if !d.quick {
+                    items.push((
+                        "Run application".into(),
+                        Command::Project(project::Operation::Run),
+                    ));
+                    for m in &d.project.modules {
+                        items.push((
+                            format!("Module   /   {}   /   Fields", m.title),
+                            Command::Module(modules::Edit::Inspect(m.key.clone(), false)),
+                        ));
+                        items.push((
+                            format!("Module   /   {}   /   Workflows", m.title),
+                            Command::Module(modules::Edit::Inspect(m.key.clone(), true)),
+                        ));
+                    }
+                }
+            }
             if !d.quick {
                 items.extend(
                     [
@@ -197,6 +221,9 @@ impl Lab {
         let ctrl = k.modifiers.control || k.modifiers.platform;
         let field = &self.command_query.read(cx).focus;
         let d = self.desk();
+        if self.module_typing(w, cx) && d.pending.is_none() && !d.palette {
+            return;
+        }
         if self.notes.read(cx).focus.is_focused(w) && !d.palette && d.pending.is_none() {
             return;
         }
@@ -291,8 +318,12 @@ impl Lab {
             .bg(rgb(kit.surface));
         if let Some(cmd) = &d.pending {
             let message=match cmd {
+                Command::Module(modules::Edit::ApplyDock)=>"Apply the application's dock to your Design workspace? The previous profile is saved as a recovery checkpoint.".into(),
+                Command::Module(modules::Edit::Detach(key))=>format!("Detach {key}? Published records are retained. Local simulation data will be cleared."),
+                Command::Module(modules::Edit::Install(module))=>format!("Mount {} ({}) with {} fields and {} flows? The same key reuses existing operator records after publication.",module.title,module.key,module.defaults.len(),module.flows.len()),
+                Command::Form(modules::FormAction::Run(call))=>format!("Run {} on {} at revision {}? {}",call.flow,call.module,call.expected,if self.dynamic_lab.workbench.live.is_some(){"This writes to the live database."}else{"Simulation only."}),
                 Command::Project(project::Operation::Save)=>format!("Save the current layout and tools to local slot {}? This replaces any previous copy.",project::PROJECTS[d.project_slot]),
-                Command::Project(project::Operation::DiscardTools)=>"Discard local panel choices, conditions and style overrides? The layout stays open.".into(),
+                Command::Project(project::Operation::DiscardTools)=>"Discard all modules, simulated records, panel choices, conditions and style overrides? The layout stays open.".into(),
                 Command::SaveBrief=>"Save this brief on this device for this database? It is not encrypted. Do not store private or sensitive material.".into(),
                 Command::DiscardBrief=>"Replace local edits with the last saved brief? If none exists the brief will be cleared.".into(),
                 Command::Project(project::Operation::Accept)=>format!("Replace the current draft with this local project? {}. Check data bindings before publishing.",d.imported.as_ref().map_or(String::new(),|p|p.summary())),
@@ -450,6 +481,12 @@ impl Lab {
             kit.toolbar()
                 .p_2()
                 .bg(rgb(kit.surface))
+                .when(!d.note.is_empty(), |el| {
+                    el.child(kit.secondary(d.note.clone()))
+                })
+                .when(b.live.is_some(), |el| {
+                    el.child(kit.secondary(self.dynamic_lab.status.clone()))
+                })
                 .child(kit.caption(format!(
                     "{DATABASE}   /   {}",
                     if b.live.is_some() {
@@ -460,7 +497,7 @@ impl Lab {
                     } else if b.preview_data == PreviewData::Samples {
                         "SIMULATION".into()
                     } else {
-                        "LIVE ROWS · READ ONLY".into()
+                        "LIVE LAYOUT ROWS · MODULES SIMULATED".into()
                     }
                 )))
                 .child(self.tool(
@@ -502,6 +539,15 @@ impl Lab {
                             cx,
                         ))
                         .when(b.draft.is_some(), |el| {
+                            let el = el.when(!d.project.modules.is_empty(), |e| {
+                                e.child(self.tool(
+                                    "run-modules",
+                                    "Run application",
+                                    Command::Project(project::Operation::Run),
+                                    false,
+                                    cx,
+                                ))
+                            });
                             el.child(self.tool(
                                 "preview",
                                 if d.preview { "Exit preview" } else { "Preview" },

@@ -2,6 +2,7 @@ mod draft_feed;
 mod lab;
 
 use crabtime_domain::{COUNTER_ID, note_text};
+pub use crabtime_module_bindings::ModuleSnapshot;
 use crabtime_module_bindings::{
     BlogAccessTableAccess, CounterTableAccess, DbConnection, DraftPatchSupportTableAccess,
     EditorCursorsTableAccess, EditorDraftBlocksTableAccess, EditorDraftHeadersTableAccess,
@@ -93,6 +94,7 @@ pub struct Update {
     pub lab: Option<LabUpdate>,
     pub workbench: Option<WorkbenchUpdate>,
     pub native: Option<NativeUpdate>,
+    pub modules: Option<Vec<ModuleSnapshot>>,
     pub shared: Option<SharedUpdate>,
     pub ended: bool,
 }
@@ -115,6 +117,7 @@ pub struct Client {
     lab: lab::Feed,
     workbench: lab::Feed,
     native: lab::Feed,
+    modules: lab::Feed,
     shared: lab::Feed,
     prepared_catalog: Cell<bool>,
     rows_ready: Cell<bool>,
@@ -131,6 +134,7 @@ impl Client {
         let lab = lab::Feed::default();
         let workbench = lab::Feed::default();
         let native = lab::Feed::default();
+        let modules = lab::Feed::default();
         let shared = lab::Feed::default();
         let with_editor = token.is_some();
         let bearer = Arc::new(token.clone().map(OnceLock::from).unwrap_or_default());
@@ -159,6 +163,7 @@ impl Client {
                 let workbench = workbench.clone();
                 let native = native.clone();
                 let shared = shared.clone();
+                let modules = modules.clone();
                 move |conn, identity, token| {
                     // With a supplied bearer, the browser callback may return only the
                     // 60-second WebSocket credential. Keep the original for future reloads
@@ -275,6 +280,7 @@ impl Client {
                     lab.subscribe(conn);
                     workbench.subscribe_workbench(conn);
                     native.subscribe_native(conn);
+                    modules.subscribe_modules(conn);
                     shared.subscribe_shared(conn);
                 }
             })
@@ -292,7 +298,9 @@ impl Client {
                 let workbench = workbench.clone();
                 let native = native.clone();
                 let shared = shared.clone();
+                let modules = modules.clone();
                 move |_, _, next| {
+                    modules.unavailable();
                     lab.unavailable();
                     workbench.unavailable();
                     native.unavailable();
@@ -306,7 +314,9 @@ impl Client {
                 let workbench = workbench.clone();
                 let native = native.clone();
                 let shared = shared.clone();
+                let modules = modules.clone();
                 move |_, _, next| {
+                    modules.unavailable();
                     lab.unavailable();
                     workbench.unavailable();
                     native.unavailable();
@@ -347,6 +357,7 @@ impl Client {
             lab,
             workbench,
             native,
+            modules,
             shared,
             prepared_catalog: Cell::new(false),
             rows_ready: Cell::new(false),
@@ -411,6 +422,7 @@ impl Client {
             let lab = self.lab.take(&self.conn);
             let workbench = self.workbench.take_workbench(&self.conn);
             let native = self.native.take_native(&self.conn);
+            let modules = self.modules.take_modules(&self.conn);
             let shared = self.shared.take_shared(&self.conn);
             if ended
                 || rows.is_some()
@@ -418,6 +430,7 @@ impl Client {
                 || lab.is_some()
                 || workbench.is_some()
                 || native.is_some()
+                || modules.is_some()
                 || shared.is_some()
                 || !events.is_empty()
             {
@@ -428,6 +441,7 @@ impl Client {
                     lab,
                     workbench,
                     native,
+                    modules,
                     shared,
                     ended,
                 };

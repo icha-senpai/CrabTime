@@ -169,6 +169,30 @@ impl Lab {
                 monitor.frame.capture(),
                 None,
             ));
+            if target.mode.surface == Surface::Draft
+                && let Some(report) = &mut monitor.report
+            {
+                let app = self
+                    .dynamic_lab
+                    .workbench
+                    .publication_interface()
+                    .and_then(|app| {
+                        app.publication_payload()?;
+                        Ok(app)
+                    });
+                report.checks.push(Check {
+                    location: None,
+                    rule: "Application contract",
+                    status: Status::from(app.is_ok()),
+                    evidence: match app {
+                        Ok(layout) => format!(
+                            "{} typed modules · validated application payload",
+                            layout.project.map_or(0, |p| p.tools.modules.len())
+                        ),
+                        Err(reason) => reason.into(),
+                    },
+                });
+            }
             monitor.page = Page::Checks;
         }
         cx.notify();

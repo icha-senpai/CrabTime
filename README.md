@@ -10,6 +10,10 @@ The journal is the working reference app. Write in the same private draft with o
 
 The [long-term goal](docs/project-vision.md) is to reuse both individual components and whole features. A Horizon card should fit another workflow, and the same Studio should eventually power an organization-private Horizon 2 Databank. Neither is an installable Builder package today. [CrabStack](https://github.com/icha-senpai/CrabStack) is the intended home for the parts that prove reusable.
 
+For the project's evolution and comparisons with earlier authoring tools, see
+[Platform history](docs/platform-history.md). For outstanding work, code
+locations and acceptance checks, see the [Platform TODO](docs/platform-todo.md).
+
 ## What you can do in the journal
 
 - **Write and lay out full articles.** Use headings, lists, quotes, code blocks, links, custom text and highlight colors, an outline, and find and replace. Drag and resize embedded images and let text wrap around them.

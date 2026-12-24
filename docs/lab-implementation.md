@@ -2,6 +2,10 @@
 
 This register tracks the historical [Experimental Lab roadmap](CrabTime_Experimental_Lab_Roadmap_v0.1.md) and [BYOUI design](CrabStack_BYOUI_Design_Specification_v0.1.md) against the working tree, including the shell split, detached presentations and both native Penpot imports. These changes extend beyond the committed baseline `f84f4d5`. [Status](README.md#status-vocabulary) describes source coverage, not deployment or a fresh test run. See [Build and extend](build-and-extend.md) for owners and [Validation](validation.md) for recorded runs.
 
+For the work after the original Lab experiments, see the
+[application module runtime](application-modules.md), [platform history](platform-history.md)
+and [prioritized implementation queue](platform-todo.md).
+
 ## Coverage register
 
 | Roadmap | What the checkout provides | Work still open |

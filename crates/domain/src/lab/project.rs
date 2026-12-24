@@ -15,6 +15,7 @@ pub struct Application {
 
 impl Application {
     pub fn validate(&self, layout: &Interface) -> Result<(), &'static str> {
+        super::runtime::validate(&self.tools.modules, layout)?;
         if layout.version != KIT_VERSION || self.version != 1 || !self.dock.valid() {
             return Err("Unsupported project version or invalid panel arrangement");
         }
@@ -40,6 +41,8 @@ impl Application {
 #[derive(Clone, Default, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Tools {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub modules: Vec<super::runtime::Module>,
     pub navigator: bool,
     pub commands: bool,
     pub inspector: bool,

@@ -49,6 +49,9 @@ pub mod lab_request_type;
 pub mod lab_shared_draft_type;
 pub mod lab_stock_table;
 pub mod lab_stock_type;
+pub mod module_snapshot_type;
+pub mod module_store_type;
+pub mod my_app_modules_table;
 pub mod my_lab_draft_table;
 pub mod note_type;
 pub mod notes_table;
@@ -60,6 +63,7 @@ pub mod published_post_table;
 pub mod published_post_type;
 pub mod review_lab_draft_reducer;
 pub mod rollback_dynamic_lab_reducer;
+pub mod run_app_workflow_reducer;
 pub mod set_draft_cursor_reducer;
 pub mod set_editor_name_reducer;
 pub mod shared_draft_edit_type;
@@ -110,6 +114,9 @@ pub use lab_request_type::LabRequest;
 pub use lab_shared_draft_type::LabSharedDraft;
 pub use lab_stock_table::*;
 pub use lab_stock_type::LabStock;
+pub use module_snapshot_type::ModuleSnapshot;
+pub use module_store_type::ModuleStore;
+pub use my_app_modules_table::*;
 pub use my_lab_draft_table::*;
 pub use note_type::Note;
 pub use notes_table::*;
@@ -121,6 +128,7 @@ pub use published_post_table::*;
 pub use published_post_type::PublishedPost;
 pub use review_lab_draft_reducer::review_lab_draft;
 pub use rollback_dynamic_lab_reducer::rollback_dynamic_lab;
+pub use run_app_workflow_reducer::run_app_workflow;
 pub use set_draft_cursor_reducer::set_draft_cursor;
 pub use set_editor_name_reducer::set_editor_name;
 pub use shared_draft_edit_type::SharedDraftEdit;
@@ -177,6 +185,10 @@ pub enum Reducer {
         expected_revision: u64,
         target_revision: u64,
     },
+    RunAppWorkflow {
+        layout_revision: u64,
+        request: String,
+    },
     SetDraftCursor {
         post_id: u128,
         revision: u64,
@@ -214,6 +226,7 @@ impl __sdk::Reducer for Reducer {
             Reducer::PublishLabDraft { .. } => "publish_lab_draft",
             Reducer::ReviewLabDraft { .. } => "review_lab_draft",
             Reducer::RollbackDynamicLab { .. } => "rollback_dynamic_lab",
+            Reducer::RunAppWorkflow { .. } => "run_app_workflow",
             Reducer::SetDraftCursor { .. } => "set_draft_cursor",
             Reducer::SetEditorName { .. } => "set_editor_name",
             Reducer::StartLabDraft => "start_lab_draft",
@@ -294,6 +307,13 @@ impl __sdk::Reducer for Reducer {
                 expected_revision: expected_revision.clone(),
                 target_revision: target_revision.clone(),
             }),
+            Reducer::RunAppWorkflow {
+                layout_revision,
+                request,
+            } => __sats::bsatn::to_vec(&run_app_workflow_reducer::RunAppWorkflowArgs {
+                layout_revision: layout_revision.clone(),
+                request: request.clone(),
+            }),
             Reducer::SetDraftCursor {
                 post_id,
                 revision,
@@ -350,6 +370,7 @@ pub struct DbUpdate {
     lab_operator_access: __sdk::TableUpdate<LabOperatorAccess>,
     lab_request: __sdk::TableUpdate<LabRequest>,
     lab_stock: __sdk::TableUpdate<LabStock>,
+    my_app_modules: __sdk::TableUpdate<ModuleSnapshot>,
     my_lab_draft: __sdk::TableUpdate<SharedDraftView>,
     notes: __sdk::TableUpdate<Note>,
     published_post: __sdk::TableUpdate<PublishedPost>,
@@ -412,6 +433,9 @@ impl TryFrom<__ws::v2::TransactionUpdate> for DbUpdate {
                 "lab_stock" => db_update
                     .lab_stock
                     .append(lab_stock_table::parse_table_update(table_update)?),
+                "my_app_modules" => db_update
+                    .my_app_modules
+                    .append(my_app_modules_table::parse_table_update(table_update)?),
                 "my_lab_draft" => db_update
                     .my_lab_draft
                     .append(my_lab_draft_table::parse_table_update(table_update)?),
@@ -506,6 +530,8 @@ impl __sdk::DbUpdate for DbUpdate {
             "lab_operator_access",
             &self.lab_operator_access,
         );
+        diff.my_app_modules =
+            cache.apply_diff_to_table::<ModuleSnapshot>("my_app_modules", &self.my_app_modules);
         diff.my_lab_draft =
             cache.apply_diff_to_table::<SharedDraftView>("my_lab_draft", &self.my_lab_draft);
 
@@ -565,6 +591,9 @@ impl __sdk::DbUpdate for DbUpdate {
                     .append(__sdk::parse_row_list_as_inserts(table_rows.rows)?),
                 "lab_stock" => db_update
                     .lab_stock
+                    .append(__sdk::parse_row_list_as_inserts(table_rows.rows)?),
+                "my_app_modules" => db_update
+                    .my_app_modules
                     .append(__sdk::parse_row_list_as_inserts(table_rows.rows)?),
                 "my_lab_draft" => db_update
                     .my_lab_draft
@@ -639,6 +668,9 @@ impl __sdk::DbUpdate for DbUpdate {
                 "lab_stock" => db_update
                     .lab_stock
                     .append(__sdk::parse_row_list_as_deletes(table_rows.rows)?),
+                "my_app_modules" => db_update
+                    .my_app_modules
+                    .append(__sdk::parse_row_list_as_deletes(table_rows.rows)?),
                 "my_lab_draft" => db_update
                     .my_lab_draft
                     .append(__sdk::parse_row_list_as_deletes(table_rows.rows)?),
@@ -680,6 +712,7 @@ pub struct AppliedDiff<'r> {
     lab_operator_access: __sdk::TableAppliedDiff<'r, LabOperatorAccess>,
     lab_request: __sdk::TableAppliedDiff<'r, LabRequest>,
     lab_stock: __sdk::TableAppliedDiff<'r, LabStock>,
+    my_app_modules: __sdk::TableAppliedDiff<'r, ModuleSnapshot>,
     my_lab_draft: __sdk::TableAppliedDiff<'r, SharedDraftView>,
     notes: __sdk::TableAppliedDiff<'r, Note>,
     published_post: __sdk::TableAppliedDiff<'r, PublishedPost>,
@@ -761,6 +794,11 @@ impl<'r> __sdk::AppliedDiff<'r> for AppliedDiff<'r> {
         );
         callbacks.invoke_table_row_callbacks::<LabRequest>("lab_request", &self.lab_request, event);
         callbacks.invoke_table_row_callbacks::<LabStock>("lab_stock", &self.lab_stock, event);
+        callbacks.invoke_table_row_callbacks::<ModuleSnapshot>(
+            "my_app_modules",
+            &self.my_app_modules,
+            event,
+        );
         callbacks.invoke_table_row_callbacks::<SharedDraftView>(
             "my_lab_draft",
             &self.my_lab_draft,
@@ -1513,6 +1551,7 @@ impl __sdk::SpacetimeModule for RemoteModule {
         lab_operator_access_table::register_table(client_cache);
         lab_request_table::register_table(client_cache);
         lab_stock_table::register_table(client_cache);
+        my_app_modules_table::register_table(client_cache);
         my_lab_draft_table::register_table(client_cache);
         notes_table::register_table(client_cache);
         published_post_table::register_table(client_cache);
@@ -1534,6 +1573,7 @@ impl __sdk::SpacetimeModule for RemoteModule {
         "lab_operator_access",
         "lab_request",
         "lab_stock",
+        "my_app_modules",
         "my_lab_draft",
         "notes",
         "published_post",

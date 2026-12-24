@@ -125,7 +125,8 @@ impl Workbench {
     }
 
     pub(super) fn can_restart(&self, published: Option<&Interface>) -> bool {
-        self.desk.project_can_restart()
+        self.live.as_ref().is_none_or(|d| !d.has_form())
+            && self.desk.project_can_restart()
             && (self.draft.is_none()
                 || self
                     .publication_interface()
@@ -906,9 +907,10 @@ impl Lab {
         let Some(screen) = draft.interface.screen(draft.screen) else {
             return div().child(header);
         };
-        let validation = draft.payload().and_then(|body| {
-            lab.native.validate(&draft.interface)?;
-            Ok(body)
+        let validation = draft.payload().and_then(|_| {
+            let app = lab.workbench.publication_interface()?;
+            lab.native.validate(&app)?;
+            app.publication_payload().map_err(str::to_owned)
         });
         let block = bench.publish_block(lab, self.connection.live, draft.base);
         let can_publish = validation.is_ok() && block.is_none();

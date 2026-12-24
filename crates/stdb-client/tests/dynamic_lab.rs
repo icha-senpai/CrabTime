@@ -17,6 +17,206 @@ use std::{
 };
 
 #[test]
+#[ignore = "requires a fresh local crabtime-modules-test database and admin/operator tokens"]
+fn modules_enforce_visibility_types_concurrency_and_rollback() {
+    use crabtime_domain::lab::{
+        project::{Application, Tools},
+        runtime::{Call, State, Template, Value},
+    };
+    assert_eq!(DATABASE, "crabtime-modules-test");
+    assert!(HOST.starts_with("http://127.0.0.1:"));
+    let connect = |name| wait(Client::connect(Some(std::env::var(name).unwrap()))).unwrap();
+    let admin = connect("CRABTIME_ADMIN_TOKEN");
+    let operator = connect("CRABTIME_LAB_OPERATOR_TOKEN");
+    let observer = connect("CRABTIME_LAB_OPERATOR_TOKEN");
+    let mut layout = Template::Inventory.layout();
+    let m = Template::Inventory.module(layout.home);
+    layout.project = Some(Application {
+        version: 1,
+        dock: Default::default(),
+        source: DataSet::Inventory,
+        tools: Tools {
+            navigator: true,
+            commands: true,
+            inspector: true,
+            modules: vec![m.clone()],
+            ..Default::default()
+        },
+    });
+    write(
+        &admin,
+        0,
+        LabWrite::Publish(layout.publication_payload().unwrap()),
+        None,
+    );
+    let mut input = m.defaults.clone();
+    input.insert("Name".into(), Value::Text("Private item".into()));
+    input.insert("Stock".into(), Value::Number(1));
+    let create = Call {
+        module: m.key.clone(),
+        flow: "Create".into(),
+        record: 0,
+        expected: 0,
+        input,
+    };
+    write(
+        &operator,
+        1,
+        LabWrite::Workflow(create.clone()),
+        Some("Administrator required"),
+    );
+    write(&admin, 1, LabWrite::Workflow(create.clone()), None);
+    let reader = wait(Client::connect(None)).unwrap();
+    assert!(until(&reader, |update| update.modules).is_empty());
+    write(
+        &reader,
+        1,
+        LabWrite::Workflow(create),
+        Some("configured operator"),
+    );
+    let get = |client: &Client, layout_revision, revision| {
+        until(client, |update| {
+            let snapshot = update
+                .modules?
+                .into_iter()
+                .find(|s| s.key == m.key && s.layout_revision == layout_revision)?;
+            let state = State::decode(&snapshot.body).unwrap();
+            (state.revision == revision).then_some(state)
+        })
+    };
+    assert_eq!(get(&observer, 1, 1).rows[&1]["Stock"], Value::Number(1));
+    let issue = Call {
+        module: m.key.clone(),
+        flow: "Issue unit".into(),
+        record: 1,
+        expected: 1,
+        input: Default::default(),
+    };
+    write(&operator, 1, LabWrite::Workflow(issue.clone()), None);
+    assert_eq!(get(&observer, 1, 2).rows[&1]["Stock"], Value::Number(0));
+    write(
+        &admin,
+        1,
+        LabWrite::Workflow(issue.clone()),
+        Some("Stale module"),
+    );
+    write(
+        &operator,
+        1,
+        LabWrite::Workflow(Call {
+            expected: 2,
+            ..issue.clone()
+        }),
+        Some("Out of stock"),
+    );
+    let mut incompatible = layout.clone();
+    incompatible.project.as_mut().unwrap().tools.modules[0]
+        .defaults
+        .insert("Name".into(), Value::Flag(false));
+    incompatible.project.as_mut().unwrap().tools.modules[0].flows =
+        crabtime_domain::lab::runtime::standard_flows(
+            &incompatible.project.as_ref().unwrap().tools.modules[0].defaults,
+        );
+    write(
+        &admin,
+        1,
+        LabWrite::Publish(incompatible.publication_payload().unwrap()),
+        Some("Incompatible fields"),
+    );
+    write(
+        &admin,
+        1,
+        LabWrite::Publish(workspace_example().publication_payload().unwrap()),
+        None,
+    );
+    write(
+        &operator,
+        1,
+        LabWrite::Workflow(issue),
+        Some("revision changed"),
+    );
+    write(&admin, 2, LabWrite::Rollback(1), None);
+    assert_eq!(get(&observer, 3, 2).rows[&1]["Stock"], Value::Number(0));
+    layout.project.as_mut().unwrap().tools.modules[0]
+        .defaults
+        .insert("Extra".into(), Value::Flag(false));
+    write(
+        &admin,
+        3,
+        LabWrite::Publish(layout.publication_payload().unwrap()),
+        None,
+    );
+    let migrated = get(&observer, 4, 3);
+    assert_eq!(migrated.rows[&1]["Extra"], Value::Flag(false));
+    assert_eq!(migrated.rows[&1]["Stock"], Value::Number(0));
+    write(
+        &admin,
+        4,
+        LabWrite::Rollback(3),
+        Some("Incompatible fields"),
+    );
+    let knowledge = Template::Knowledge.module(layout.home);
+    layout
+        .project
+        .as_mut()
+        .unwrap()
+        .tools
+        .modules
+        .push(knowledge.clone());
+    write(
+        &admin,
+        4,
+        LabWrite::Publish(layout.publication_payload().unwrap()),
+        None,
+    );
+    let mut document = crabtime_domain::blog::Document::default();
+    document.blocks[0].spans.push(crabtime_domain::blog::Span {
+        text: "Reviewed article".into(),
+        link: None,
+        marks: Default::default(),
+    });
+    let article = Value::Document(document.encode().unwrap());
+    let mut call = Call {
+        module: knowledge.key,
+        flow: "Create".into(),
+        record: 0,
+        expected: 0,
+        input: [
+            ("Name".into(), Value::Text("Notes".into())),
+            ("Article".into(), article.clone()),
+        ]
+        .into(),
+    };
+    write(&operator, 5, LabWrite::Workflow(call.clone()), None);
+    call.record = 1;
+    call.expected = 1;
+    call.flow = "Release to team".into();
+    write(
+        &operator,
+        5,
+        LabWrite::Workflow(call.clone()),
+        Some("Administrator required"),
+    );
+    write(&admin, 5, LabWrite::Workflow(call.clone()), None);
+    call.expected = 2;
+    call.flow = "Save".into();
+    document.blocks[0].spans[0].text = "Unapproved edit".into();
+    call.input.insert(
+        "Article".into(),
+        Value::Document(document.encode().unwrap()),
+    );
+    write(&operator, 5, LabWrite::Workflow(call), None);
+    let reconnected = connect("CRABTIME_LAB_OPERATOR_TOKEN");
+    let rows = until(&reconnected, |update| update.modules);
+    let knowledge = rows.iter().find(|m| m.key == "knowledge").unwrap();
+    let state = State::decode(&knowledge.body).unwrap();
+    assert_eq!(state.releases[&1].1["Article"], article);
+    assert_ne!(state.rows[&1]["Article"], article);
+    let anonymous = wait(Client::connect(None)).unwrap();
+    assert!(until(&anonymous, |update| update.modules).is_empty());
+}
+
+#[test]
 #[ignore = "run on a fresh loopback database with scripts/test-native-lab.ps1"]
 fn native_equipment_arrives_and_migrates_without_rebuilding_clients() {
     assert_eq!(DATABASE, "crabtime-native-handoff-test");

@@ -49,7 +49,7 @@ pub fn lab_operator_access(ctx: &ViewContext) -> Option<LabOperatorAccess> {
     })
 }
 
-fn can_operate(sender: Identity, admin: Option<&str>, operators: Option<&str>) -> bool {
+pub(crate) fn can_operate(sender: Identity, admin: Option<&str>, operators: Option<&str>) -> bool {
     lab::lab_admin(sender, admin)
         || operators.is_some_and(|operators| {
             operators

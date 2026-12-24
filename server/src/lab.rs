@@ -105,6 +105,7 @@ fn install(
         interface.publication_payload()?;
     }
     crate::native_lab::validate(&interface)?;
+    crate::modules::install(ctx, &interface)?;
     if interface.version == KIT_VERSION {
         crate::workbench::seed(ctx);
     }

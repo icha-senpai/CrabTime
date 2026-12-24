@@ -79,6 +79,7 @@ pub(crate) struct DynamicLab {
     pub(crate) shared: shared::SharedBuilder,
     projection: Projection,
     native: NativeProjection,
+    modules: Vec<crabtime_stdb_client::ModuleSnapshot>,
     native_ready: bool,
     workflow_ready: bool,
     operator: bool,
@@ -155,6 +156,9 @@ impl DynamicLab {
     }
 
     pub fn observe_workbench(&mut self, update: WorkbenchUpdate) {
+        if !matches!(&update,WorkbenchUpdate::Snapshot(rows) if rows.can_operate) {
+            self.workbench.clear_private_forms();
+        }
         match update {
             WorkbenchUpdate::Unavailable => {
                 self.workflow_ready = false;
@@ -186,6 +190,8 @@ impl DynamicLab {
     }
 
     pub fn connection_lost(&mut self) {
+        self.workbench.clear_private_forms();
+        self.modules.clear();
         self.ready = false;
         self.workflow_ready = false;
         self.native = NativeProjection::default();
@@ -203,6 +209,7 @@ impl DynamicLab {
             return;
         }
         self.pending = None;
+        self.workbench.module_ack(attempt, result.is_ok());
         self.workbench.publication_result(attempt, &result);
         self.status = match result {
             Ok(ms) => {
@@ -660,6 +667,7 @@ impl Lab {
         lab: Option<LabUpdate>,
         workbench: Option<WorkbenchUpdate>,
         native: Option<NativeUpdate>,
+        modules: Option<Vec<crabtime_stdb_client::ModuleSnapshot>>,
         shared: Option<SharedUpdate>,
         cx: &mut Context<Self>,
     ) {
@@ -671,6 +679,12 @@ impl Lab {
         }
         if let Some(native) = native {
             self.dynamic_lab.observe_native(native);
+        }
+        if let Some(rows) = modules {
+            if rows.is_empty() {
+                self.dynamic_lab.workbench.clear_private_forms();
+            }
+            self.dynamic_lab.modules = rows;
         }
         if let Some(shared) = shared {
             self.dynamic_lab.shared.observe(shared);
@@ -1148,7 +1162,7 @@ impl Lab {
     fn queue_lab(&mut self, revision: u64, write: LabWrite, cx: &mut Context<Self>) -> Option<u64> {
         let lab = &mut self.dynamic_lab;
         let allowed = match write {
-            LabWrite::Record { .. } => {
+            LabWrite::Workflow(_) | LabWrite::Record { .. } => {
                 lab.operable(self.connection.live) && !lab.appearance.previewing()
             }
             LabWrite::Invoke(_) => {
@@ -1167,6 +1181,7 @@ impl Lab {
         lab.next_attempt += 1;
         let attempt = lab.next_attempt;
         let label = match &write {
+            LabWrite::Workflow(_) => "run application workflow".into(),
             LabWrite::Publish(_) => "publish layout".into(),
             LabWrite::Rollback(target) => format!("restore revision {target}"),
             LabWrite::Invoke(node) => format!("invoke counter control #{node}"),

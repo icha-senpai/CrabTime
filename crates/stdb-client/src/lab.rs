@@ -15,6 +15,9 @@ use crabtime_module_bindings::{
     lab_native_sourcesQueryTableAccess,
 };
 use crabtime_module_bindings::{
+    ModuleSnapshot, MyAppModulesTableAccess, my_app_modulesQueryTableAccess, run_app_workflow,
+};
+use crabtime_module_bindings::{
     MyLabDraftTableAccess, edit_lab_draft, invite_lab_draft, my_lab_draftQueryTableAccess,
     publish_lab_draft, review_lab_draft, start_lab_draft,
 };
@@ -36,6 +39,7 @@ pub enum LabUpdate {
 }
 
 pub enum LabWrite {
+    Workflow(crabtime_domain::lab::runtime::Call),
     Publish(String),
     Rollback(u64),
     Invoke(u16),
@@ -251,6 +255,31 @@ impl Feed {
         Some(NativeUpdate::Snapshot(NativeRows { sources, records }))
     }
 
+    pub fn subscribe_modules(&self, conn: &DbConnection) {
+        let changed = self.signal();
+        conn.db.my_app_modules().on_insert(move |_, _| changed());
+        let changed = self.signal();
+        conn.db.my_app_modules().on_delete(move |_, _| changed());
+        let applied = self.clone();
+        let failed = self.clone();
+        conn.subscription_builder()
+            .on_applied(move |_| applied.applied())
+            .on_error(move |_, _| failed.unavailable())
+            .add_query(|q| q.from.my_app_modules())
+            .subscribe();
+    }
+
+    pub fn take_modules(&self, conn: &DbConnection) -> Option<Vec<ModuleSnapshot>> {
+        if !self.dirty.swap(false, Ordering::Relaxed) {
+            return None;
+        }
+        Some(if self.ready.load(Ordering::Relaxed) {
+            conn.db.my_app_modules().iter().collect()
+        } else {
+            vec![]
+        })
+    }
+
     pub fn subscribe_shared(&self, conn: &DbConnection) {
         let changed = self.signal();
         conn.db.my_lab_draft().on_insert(move |_, _| changed());
@@ -318,6 +347,10 @@ pub(crate) fn write(
         let _ = emit.send(Event::LabWriteFinished { attempt, result });
     };
     match write {
+        LabWrite::Workflow(call) => {
+            conn.reducers
+                .run_app_workflow_then(revision, call.encode()?, finish)
+        }
         LabWrite::Publish(definition) => conn
             .reducers
             .publish_dynamic_lab_then(revision, definition, finish),

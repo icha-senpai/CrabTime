@@ -12,6 +12,7 @@ to publish a module, change the shared Journal or activate a release.
 | --- | --- | --- |
 | Write, collaborate, preview or publish an article | [Journal and Studio](blog.md) | Draft privacy, editor credentials, conflicts, article publishing and upgrades |
 | Arrange tools, edit a canvas or publish an application | [Workbench guide](workbench-guide.md) | Activity shell, commands, project slots, publication boundaries and phase coverage |
+| Build an app with private records and typed workflows | [Application modules](application-modules.md) | Forms, visual expressions, role checks, schema evolution and rollback |
 | Trace a route, subscription or pending write | [App architecture](app-architecture.md) | Shell, session, feature ownership, detached views and recovery |
 | Build a target or extend a feature | [Build and extend](build-and-extend.md) · [Compatibility](compatibility.md) | Source map, target matrix, bindings and SDK constraints |
 | Try the original server-driven counter | [Dynamic UI Lab](dynamic-lab.md) | V1 example, isolated Lab admin and revision rollback |
@@ -32,6 +33,8 @@ to publish a module, change the shared Journal or activate a release.
 | Document | Status | Question it answers |
 | --- | --- | --- |
 | [Project vision](project-vision.md) | Approved direction | What should CrabTime become, and what would prove it? |
+| [Platform history and comparisons](platform-history.md) | Historical and comparative | What did earlier tools make possible, what has CrabTime proved, and where does it differ? |
+| [Platform TODO](platform-todo.md) | Proposed priorities | What needs implementation, where does the code live, and how will we know it works? |
 | [Development principles](development-principles.md) | Approved direction | What should a new feature own and how should it integrate? |
 | [Workbench design](workbench-design.md) | Approved direction | How should the creative environment, activities, commands and writing experience fit together? |
 | [Workbench roadmap](workbench-roadmap.md) | Approved direction | In what order should we build the ten phases, preserve existing work and verify each change? |

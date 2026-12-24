@@ -26,6 +26,6 @@ Use a **disposable** loopback instance, never `crabtime-journal`. Start [the iso
 
 ## Review the migration
 
-The [generated old schema](../server/src/migration_1ed2fdcc0e69ab2e.rs) is tied to the schema fingerprint of the V1 build. The [Rust migration](../server/src/migration_1ed2fdcc0e69ab2e/migrate.rs) explicitly copies all fields and checks the count in the same transaction. It handles that source schema only; if the source schema changes, regenerate against the actual disposable source database and review the dropped tables before writing the copy logic.
+The [original V1 schema](../server/src/migration_1ed2fdcc0e69ab2e.rs) and [V1 with application modules](../server/src/migration_modules.rs) have different schema fingerprints but identical dropped equipment tables. Both use the [same Rust migration](../server/src/migration_1ed2fdcc0e69ab2e/migrate.rs) to copy all fields and check the count in the same transaction. If the source schema changes, regenerate against the actual disposable source database and review the dropped tables before writing the copy logic.
 
 To regenerate for review, build with `--no-default-features --features equipment-v2` and run `spacetime migrate generate <disposable-db> --server <loopback-url> --bin-path <v2.wasm> --out <scratch-path>`. Do not publish an unreviewed generated migration. The generated `migrate.rs` is a scaffold, not a substitute for copying and verifying the data.

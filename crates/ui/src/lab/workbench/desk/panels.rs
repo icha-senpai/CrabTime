@@ -304,6 +304,7 @@ impl Lab {
                     }),
                 ),
             )
+            .child(self.reference_apps(cx))
             .child(self.project_controls(cx))
             .child(kit.heading("Tools and experiments"))
             .child(
@@ -394,6 +395,7 @@ impl Lab {
         let kit = d.profile.kit();
         scroll("settings-scroll".into(),stack().p_5().max_w(px(900.)).mx_auto().gap_4()
             .child(kit.title("Workspace preferences"))
+            .child(self.dock_authoring(cx))
             .child(kit.caption("LOCAL PROFILE"))
             .child(row().children(SLOTS.iter().enumerate().map(|(i,name)|self.tool(*name,*name,Command::Profile(i),d.slot==i,cx))))
             .child(kit.secondary("Save a checkpoint before rearranging panels. Restore and reset affect the workstation, never application data."))
@@ -561,7 +563,7 @@ impl Lab {
         if screen.sections.is_empty() {
             tree = tree.child(kit.secondary("Insert a component to create a section."));
         }
-        tree
+        tree.child(self.module_layers(d.screen, cx))
     }
 
     fn source_tools(&self, cx: &mut Context<Self>) -> Div {
@@ -580,6 +582,7 @@ impl Lab {
     fn library_panel(&self, d: &Draft, cx: &mut Context<Self>) -> Div {
         let kit = self.desk().profile.kit();
         let mut list = stack()
+            .child(self.module_library(d, cx))
             .child(kit.caption("BINDING"))
             .child(self.source_tools(cx))
             .child(self.tool(
@@ -929,6 +932,9 @@ impl Lab {
                 e.w(px(f32::from(width) * zoom as f32 / 100.))
             })
             .when(width.is_none(), |e| e.w(gpui::relative(zoom as f32 / 100.)))
+            .when(!desk.project.modules.is_empty(), |el| {
+                el.child(self.module_canvas(view.screen.unwrap_or(d.screen), cx))
+            })
             .child(content)
             .when(!interactive, |e| {
                 e.child(
@@ -971,6 +977,7 @@ impl Lab {
         let renderer = data.renderer(&b.preview_view, Self::layout_intents(cx));
         let records = renderer.rows(source);
         let mut panel = stack()
+            .child(self.module_designer(d, false, cx))
             .child(kit.heading("Data sources"))
             .child(self.source_tools(cx))
             .child(
@@ -1072,7 +1079,7 @@ impl Lab {
 
     fn logic_panel(&self, d: &Draft, cx: &mut Context<Self>) -> Div {
         let kit = self.desk().profile.kit();
-        let mut panel=stack().child(kit.toolbar().child(kit.heading("Action flow"))
+        let mut panel=stack().child(self.module_designer(d,true,cx)).child(kit.toolbar().child(kit.heading("Action flow"))
             .child(self.tool("logic-mode",if self.desk().graph_mode{"Ordered list"}else{"Graph"},Command::GraphMode,false,cx)))
             .child(kit.secondary("Select a trigger to inspect it, then choose a destination to connect. Record actions use the Inspector."));
         if let Some(from) = self.desk().flow_source {
@@ -1345,6 +1352,7 @@ impl Lab {
         let lab = &self.dynamic_lab;
         let max = lab.acknowledgements.iter().copied().fold(1.0, f64::max);
         scroll("events".into(),stack().p_4().max_w(px(1040.)).mx_auto()
+            .child(self.module_history(kit))
             .child(kit.toolbar().child(kit.title("Session activity")).child(self.tool("workspace","Inspect workspace",Command::Legacy(Tab::Published),false,cx)))
             .child(kit.secondary(format!("{} revisions applied  /  {} confirmed  /  {} rejected  /  {} uncertain  /  Last response {}",
                 lab.accepted,lab.confirmed,lab.rejected,lab.unconfirmed,lab.last_ack_ms.map_or("not measured".into(),|ms|format!("{ms:.1} ms")))))
@@ -1373,6 +1381,7 @@ impl Lab {
                 lab.revision
             )));
         let block = self.blocked(&Command::Publish);
+        panel = panel.child(self.module_review(kit));
         if let Some(d) = &lab.workbench.draft {
             if let Some((reviewed, _)) = &self.desk().review
                 && let Some(app) = &reviewed.project
@@ -1562,6 +1571,11 @@ impl Lab {
                 row().border_b_1().border_color(rgb(kit.border)).child(self.tool(format!("check-{i}"),format!("{status}   /   {rule}"),Command::Result(i),i==d.result,cx))
                     .child(kit.secondary(evidence.to_string()).flex_1().min_w(px(140.)))
             }));
-        scroll("checks".into(), panel.child(self.run_history(kit)))
+        scroll(
+            "checks".into(),
+            panel
+                .child(self.module_review(kit))
+                .child(self.run_history(kit)),
+        )
     }
 }
