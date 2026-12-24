@@ -1,4 +1,5 @@
 use super::kit::Tokens;
+use super::verification::RenderState;
 use crabtime_domain::lab::{
     Action, Binding, Component, DataSet, Interface, Layout, Metric, Node, OpenAs, Theme, Tone,
 };
@@ -511,6 +512,7 @@ impl EditSelection {
 }
 
 pub(super) struct Renderer<'a> {
+    inspection: Option<super::verification::Frame>,
     pub surface: Surface,
     pub intents: Intents,
     pub theme: Theme,
@@ -548,6 +550,7 @@ pub(super) struct LayoutData<'a> {
 impl LayoutData<'_> {
     pub fn renderer<'a>(&'a self, view: &'a ViewState, intents: Intents) -> Renderer<'a> {
         Renderer {
+            inspection: None,
             surface: self.mode.surface,
             skin: self.mode.skin,
             theme: self.interface.theme,
@@ -566,6 +569,11 @@ impl LayoutData<'_> {
 }
 
 impl Renderer<'_> {
+    pub fn inspect(mut self, frame: &super::verification::Frame) -> Self {
+        self.inspection = Some(frame.clone());
+        self
+    }
+
     fn rows(&self, source: DataSet) -> &[Record] {
         match source {
             DataSet::Native(_) if self.simulate => &[],
@@ -664,6 +672,9 @@ impl Renderer<'_> {
         let Some(screen) = interface.screen(screen) else {
             return canvas.child(tokens.notice("No screen selected.", Tone::Neutral));
         };
+        if let Some(frame) = &self.inspection {
+            frame.mount(screen.id);
+        }
         if chrome && interface.chrome.screen_tabs {
             canvas = canvas.child(tokens.toolbar().children(interface.screens.iter().map(
                 |target| {
@@ -723,7 +734,11 @@ impl Renderer<'_> {
                 group = group.child(tokens.secondary("Empty section. Add a component in Compose."));
             }
             for node in &section.nodes {
-                let mut element = self.component(screen.id, node);
+                let mut state = RenderState::default();
+                let mut element = self.render_node(screen.id, node, &mut state);
+                if let Some(frame) = &self.inspection {
+                    element = frame.probe(screen.id, section.id, node.id, state, element);
+                }
                 if let Some(opened) = opened.filter(|opened| {
                     opened.mode == OpenAs::Expandable && opened.origin == (screen.id, node.id)
                 }) {
@@ -785,6 +800,10 @@ impl Renderer<'_> {
     }
 
     pub fn component(&self, screen: u16, node: &Node) -> AnyElement {
+        self.render_node(screen, node, &mut RenderState::default())
+    }
+
+    fn render_node(&self, screen: u16, node: &Node, observed: &mut RenderState) -> AnyElement {
         let kit = self.skin.unwrap_or_else(|| self.theme.into());
         let available = match node.component.binding() {
             Some(Binding::Records(DataSet::Native(id))) => self.native.source(id).is_some(),
@@ -794,6 +813,7 @@ impl Renderer<'_> {
             _ => true,
         };
         if !available {
+            observed.fallback = true;
             return kit
                 .notice(
                     format!(
@@ -859,6 +879,7 @@ impl Renderer<'_> {
                     .records
                     .get(&(screen, source))
                     .map_or(Filter::All, |state| state.filter);
+                observed.filter = Some(active.label(source));
                 div()
                     .flex()
                     .flex_wrap()
@@ -895,16 +916,16 @@ impl Renderer<'_> {
                     .iter()
                     .filter(|row| filter.includes(row))
                     .collect();
+                let shown = match self.condition {
+                    Condition::Empty | Condition::Loading => 0,
+                    _ => items.len(),
+                };
+                observed.rows_shown = Some(shown);
+                observed.filter = Some(filter.label(source));
                 let panel = kit.panel().flex().flex_col().gap_2().child(
                     kit.toolbar()
                         .child(kit.heading(label.clone()))
-                        .child(kit.caption(format!(
-                            "{} shown",
-                            match self.condition {
-                                Condition::Empty | Condition::Loading => 0,
-                                _ => items.len(),
-                            }
-                        ))),
+                        .child(kit.caption(format!("{shown} shown"))),
                 );
                 let reason = match self.condition {
                     Condition::Loading => Some("Waiting for records…"),
@@ -988,6 +1009,7 @@ impl Renderer<'_> {
                 if let Action::Navigate { screen: target } = action
                     && tone.is_none_or(|tone| tone == Tone::Neutral)
                 {
+                    observed.enabled = Some(true);
                     return kit
                         .tab(
                             element("navigation"),
@@ -1031,6 +1053,7 @@ impl Renderer<'_> {
                     }
                     _ => self.can_operate && command.is_some(),
                 };
+                observed.enabled = Some(enabled);
                 if let Some(command) = command.filter(|command| Some(*command) == self.confirmation)
                 {
                     // Workflow confirmation is trusted chrome, not a skin surface.

@@ -8,6 +8,7 @@ members = [
     "crates/stdb-client",
     "crates/studio",
     "crates/ui",
+    "crates/verify",
     "server",
 ]
 

@@ -23,6 +23,7 @@ mod kit;
 mod render;
 mod sandbox;
 mod shared;
+pub(crate) mod verification;
 mod workbench;
 use kit::Tokens;
 use render::{
@@ -78,6 +79,7 @@ pub(crate) struct DynamicLab {
     pub(crate) shared: shared::SharedBuilder,
     projection: Projection,
     native: NativeProjection,
+    native_ready: bool,
     workflow_ready: bool,
     operator: bool,
     confirmation: Option<RecordCommand>,
@@ -174,6 +176,7 @@ impl DynamicLab {
     }
 
     pub fn observe_native(&mut self, update: NativeUpdate) {
+        self.native_ready = matches!(update, NativeUpdate::Snapshot(_));
         self.native = match update {
             NativeUpdate::Unavailable => NativeProjection::default(),
             NativeUpdate::Snapshot(rows) => rows.into(),
@@ -184,6 +187,7 @@ impl DynamicLab {
         self.ready = false;
         self.workflow_ready = false;
         self.native = NativeProjection::default();
+        self.native_ready = false;
         self.confirmation = None;
         self.workbench.interrupt_publication();
         self.shared.disconnected();
@@ -290,6 +294,7 @@ impl DynamicLab {
 }
 
 pub(super) struct Lab {
+    verification: verification::Monitor,
     connection: Connection,
     dynamic_lab: DynamicLab,
     horizon: Entity<horizon::Portal>,
@@ -305,6 +310,9 @@ impl EventEmitter<Navigate> for Lab {}
 
 impl Render for Lab {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.verification.is_open() {
+            self.begin_inspection();
+        }
         self.render_lab_shell(window, cx)
     }
 }
@@ -359,6 +367,23 @@ impl Lab {
     }
 
     fn layout_intent(&mut self, surface: Surface, intent: Intent, cx: &mut Context<Self>) {
+        let before = self.layout_data(surface).map(|data| data.mode);
+        let attempts = self.dynamic_lab.next_attempt;
+        self.apply_intent(surface, intent, cx);
+        if let Some(before) = before
+            && let Some(after) = self.layout_data(surface).map(|data| data.mode)
+        {
+            self.verification.observe_intent(
+                intent,
+                before,
+                after,
+                attempts != self.dynamic_lab.next_attempt,
+                self.dynamic_lab.workbench.preview_epoch,
+            );
+        }
+    }
+
+    fn apply_intent(&mut self, surface: Surface, intent: Intent, cx: &mut Context<Self>) {
         match intent {
             Intent::Navigate(target) => {
                 if self
@@ -524,6 +549,7 @@ impl Lab {
         let shared_text = cx.new(|cx| TextField::search("Enter text…", cx));
         cx.observe(&shared_text, |_, _, cx| cx.notify()).detach();
         Self {
+            verification: verification::Monitor::default(),
             horizon: cx.new(|_| horizon::Portal::new(horizon::Operation::default())),
             sandbox: cx.new(|cx| sandbox::Sandbox::new(connection.clone(), diagnostics_folder, cx)),
             connection,
@@ -554,6 +580,7 @@ impl Lab {
         self.connection = connection;
         if lost {
             self.dynamic_lab.connection_lost();
+            self.verification.sync_shared(None);
         }
         cx.notify();
     }
@@ -607,6 +634,8 @@ impl Lab {
         }
         if let Some(shared) = shared {
             self.dynamic_lab.shared.observe(shared);
+            self.verification
+                .sync_shared(self.dynamic_lab.shared.revision());
         }
         cx.notify();
     }
@@ -634,20 +663,31 @@ impl Lab {
                     .text_color(rgb(kit.text)),
             )
             .child(kit.heading("CrabTime Lab"));
-        let tabs =
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap_1()
-                .children(Tab::ALL.into_iter().map(|(id, label, tab)| {
-                    kit.tab(
-                        id,
-                        label,
-                        self.dynamic_lab.tab == tab,
-                        cx.listener(move |board, _, _, cx| board.open_lab_tab(tab, cx)),
-                    )
-                }));
+        let tabs = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_1()
+            .children(Tab::ALL.into_iter().map(|(id, label, tab)| {
+                kit.tab(
+                    id,
+                    label,
+                    self.dynamic_lab.tab == tab,
+                    cx.listener(move |board, _, _, cx| board.open_lab_tab(tab, cx)),
+                )
+            }))
+            .when(self.can_verify() || self.verification.is_open(), |tabs| {
+                tabs.child(kit.tab(
+                    "lab-verify",
+                    if self.verification.is_open() {
+                        "Back to layout"
+                    } else {
+                        "Verify"
+                    },
+                    self.verification.is_open(),
+                    cx.listener(|lab, _, _, cx| lab.toggle_verification(cx)),
+                ))
+            });
         let session = div()
             .flex()
             .items_center()
@@ -703,62 +743,79 @@ impl Lab {
                     .py_2()
                     .child(div().w_full().max_w(px(1400.)).mx_auto().child(nav)),
             )
-            .child(
-                div()
-                    .id("lab-content")
-                    .flex_1()
-                    .min_h(px(0.))
-                    .when(
-                        !split_builder && self.dynamic_lab.tab != Tab::Horizon,
-                        |el| el.overflow_y_scroll().track_scroll(&self.scroll),
-                    )
-                    .when(split_builder, |el| el.overflow_hidden())
-                    .when(self.dynamic_lab.tab != Tab::Horizon, |el| {
-                        el.px(pad).py(px(if compact { 14. } else { 20. }))
-                    })
-                    .child(
-                        div()
-                            .w_full()
-                            .when(self.dynamic_lab.tab == Tab::Horizon, |el| {
-                                el.h_full().min_h(px(0.))
-                            })
-                            .when(self.dynamic_lab.tab != Tab::Horizon, |el| {
-                                el.max_w(px(1400.))
-                            })
-                            .mx_auto()
-                            .flex()
-                            .flex_col()
-                            .gap_4()
-                            .when(split_builder, |el| el.h_full().min_h(px(0.)))
-                            .when_some(
-                                self.connection
-                                    .issue
-                                    .as_ref()
-                                    .filter(|_| self.dynamic_lab.tab != Tab::Horizon),
-                                |el, issue| el.child(kit.notice(issue.clone(), Tone::Warning)),
-                            )
-                            .child(match self.dynamic_lab.tab {
-                                Tab::Original => self.sandbox.clone().into_any_element(),
-                                Tab::Published => self.render_dynamic_lab(cx).into_any_element(),
-                                Tab::Gallery => {
-                                    self.render_lab_gallery(wide, cx).into_any_element()
-                                }
-                                Tab::Compose => {
-                                    self.render_lab_compose(wide, cx).into_any_element()
-                                }
-                                Tab::Shared => self.render_shared_builder(cx).into_any_element(),
-                                Tab::Horizon => self.horizon.clone().into_any_element(),
-                            }),
-                    ),
+            .when_some(
+                self.verification
+                    .panel(kit, cx, |lab| &mut lab.verification),
+                |el, panel| el.child(panel),
             )
-            .children(self.active_surface().and_then(|surface| {
-                let data = self.layout_data(surface)?;
-                data.renderer(self.dynamic_lab.view(surface), Self::layout_intents(cx))
-                    .overlay(data.interface)
-            }))
+            .when(!self.verification.is_open(), |el| {
+                el.child(
+                    div()
+                        .id("lab-content")
+                        .flex_1()
+                        .min_h(px(0.))
+                        .when(
+                            !split_builder && self.dynamic_lab.tab != Tab::Horizon,
+                            |el| el.overflow_y_scroll().track_scroll(&self.scroll),
+                        )
+                        .when(split_builder, |el| el.overflow_hidden())
+                        .when(self.dynamic_lab.tab != Tab::Horizon, |el| {
+                            el.px(pad).py(px(if compact { 14. } else { 20. }))
+                        })
+                        .child(
+                            div()
+                                .w_full()
+                                .when(self.dynamic_lab.tab == Tab::Horizon, |el| {
+                                    el.h_full().min_h(px(0.))
+                                })
+                                .when(self.dynamic_lab.tab != Tab::Horizon, |el| {
+                                    el.max_w(px(1400.))
+                                })
+                                .mx_auto()
+                                .flex()
+                                .flex_col()
+                                .gap_4()
+                                .when(split_builder, |el| el.h_full().min_h(px(0.)))
+                                .when_some(
+                                    self.connection
+                                        .issue
+                                        .as_ref()
+                                        .filter(|_| self.dynamic_lab.tab != Tab::Horizon),
+                                    |el, issue| el.child(kit.notice(issue.clone(), Tone::Warning)),
+                                )
+                                .child(match self.dynamic_lab.tab {
+                                    Tab::Original => self.sandbox.clone().into_any_element(),
+                                    Tab::Published => {
+                                        self.render_dynamic_lab(cx).into_any_element()
+                                    }
+                                    Tab::Gallery => {
+                                        self.render_lab_gallery(wide, cx).into_any_element()
+                                    }
+                                    Tab::Compose => {
+                                        self.render_lab_compose(wide, cx).into_any_element()
+                                    }
+                                    Tab::Shared => {
+                                        self.render_shared_builder(cx).into_any_element()
+                                    }
+                                    Tab::Horizon => self.horizon.clone().into_any_element(),
+                                }),
+                        ),
+                )
+            })
+            .children(
+                self.active_surface()
+                    .filter(|_| !self.verification.is_open())
+                    .and_then(|surface| {
+                        let data = self.layout_data(surface)?;
+                        data.renderer(self.dynamic_lab.view(surface), Self::layout_intents(cx))
+                            .inspect(&self.verification.frame)
+                            .overlay(data.interface)
+                    }),
+            )
     }
 
     fn open_lab_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
+        self.verification.close();
         self.dynamic_lab.tab = tab;
         self.scroll.set_offset(point(px(0.), px(0.)));
         cx.notify();
@@ -914,6 +971,7 @@ impl Lab {
                 workspace = workspace.child(
                     layout
                         .renderer(&lab.published_view, Self::layout_intents(cx))
+                        .inspect(&self.verification.frame)
                         .interface(interface),
                 );
             }

@@ -1,0 +1,9 @@
+[
+  {"name":"home","width":1384,"height":899,"tolerance":3,"allowed_pixels":30},
+  {"name":"operations","width":1384,"height":899,"tolerance":3,"allowed_pixels":30},
+  {"name":"operations-wide","width":1920,"height":1250,"tolerance":3,"allowed_pixels":30},
+  {"name":"operations-1139","width":1139,"height":900,"tolerance":3,"allowed_pixels":30},
+  {"name":"operations-1140","width":1140,"height":900,"tolerance":3,"allowed_pixels":30},
+  {"name":"operations-799","width":799,"height":900,"tolerance":3,"allowed_pixels":30},
+  {"name":"operations-800","width":800,"height":900,"tolerance":3,"allowed_pixels":30}
+]

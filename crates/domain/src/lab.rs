@@ -267,6 +267,40 @@ impl Interface {
         self.screens.iter().find(|screen| screen.id == id)
     }
 
+    /// Publication policy is separate from decoding. Old layouts must still
+    /// load for editing and historical rollback, even if they have orphans.
+    pub fn reachable_screens(&self) -> BTreeSet<u16> {
+        let mut reached = BTreeSet::new();
+        let mut pending = vec![self.home];
+        while let Some(id) = pending.pop() {
+            let Some(screen) = self.screen(id) else {
+                continue;
+            };
+            if !reached.insert(id) {
+                continue;
+            }
+            if self.chrome.screen_tabs {
+                return self.screens.iter().map(|s| s.id).collect();
+            }
+            for node in screen.sections.iter().flat_map(|section| &section.nodes) {
+                if let Component::Button { action, .. } = node.component
+                    && let Some((target, _)) = action.destination()
+                {
+                    pending.push(target);
+                }
+            }
+        }
+        reached
+    }
+
+    pub fn publication_payload(&self) -> Result<String, &'static str> {
+        let payload = self.encode()?;
+        if self.reachable_screens().len() != self.screens.len() {
+            return Err("Unreachable screen: add navigation from home or enable screen tabs");
+        }
+        Ok(payload)
+    }
+
     pub fn action(&self, node_id: u16) -> Option<Action> {
         self.screens
             .iter()
@@ -487,6 +521,21 @@ pub fn example(alternate: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn orphaned_screen_is_readable_but_not_publishable() {
+        let mut app = presentation_example();
+        app.chrome.screen_tabs = false;
+        app.home = 2;
+        let old = app.encode().unwrap();
+        assert_eq!(Interface::decode(&old).unwrap(), app);
+        assert!(app.publication_payload().is_err());
+        app.chrome.screen_tabs = true;
+        assert!(app.publication_payload().is_ok());
+        app.chrome.screen_tabs = false;
+        app.home = 1;
+        assert!(app.publication_payload().is_ok());
+    }
 
     #[test]
     fn presentation_targets_and_host_overrides_round_trip() {

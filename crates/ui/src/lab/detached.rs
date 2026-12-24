@@ -71,6 +71,8 @@ impl PopupSource {
 
 #[derive(PartialEq, Serialize, Deserialize)]
 struct Scene {
+    shared_revision: Option<u64>,
+    native_ready: bool,
     interface: Interface,
     projection: Projection,
     native: NativeProjection,
@@ -115,6 +117,12 @@ impl Lab {
                 }
                 let data = lab.layout_data(surface)?;
                 Some(Scene {
+                    shared_revision: if surface == Surface::Shared {
+                        lab.dynamic_lab.shared.revision()
+                    } else {
+                        None
+                    },
+                    native_ready: lab.dynamic_lab.native_ready,
                     interface: data.interface.clone(),
                     projection: data.projection.clone(),
                     native: data.native.clone(),
@@ -221,6 +229,7 @@ fn open_view(
 }
 
 struct Detached {
+    verification: super::verification::Monitor,
     source: PopupSource,
     host: Option<PopupHost>,
     view: ViewState,
@@ -255,6 +264,7 @@ impl Detached {
             }
         });
         Self {
+            verification: Default::default(),
             source,
             host,
             view,
@@ -268,6 +278,16 @@ impl Detached {
     fn observe(&mut self, scene: Option<Scene>, cx: &mut Context<Self>) {
         self.ended = scene.is_none();
         if self.scene != scene || self.ended {
+            if self.ended
+                || self.scene.as_ref().and_then(|s| s.shared_revision)
+                    != scene.as_ref().and_then(|s| s.shared_revision)
+            {
+                self.verification = Default::default();
+            } else if self.scene.as_ref().map(|s| &s.interface)
+                != scene.as_ref().map(|s| &s.interface)
+            {
+                self.verification.close();
+            }
             if let Some(scene) = &scene {
                 self.view.adopt(&scene.interface);
             }
@@ -362,13 +382,57 @@ impl Render for Detached {
                 .as_ref()
                 .map_or(Theme::Operations, |scene| scene.interface.theme),
         );
+        let mut root = div()
+            .id("detached-layout")
+            .relative()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(rgb(kit.canvas))
+            .text_color(rgb(kit.text))
+            .key_context("CrabTimeLab")
+            .on_action(|_: &NextControl, window, cx| window.focus_next(cx))
+            .on_action(|_: &PreviousControl, window, cx| window.focus_prev(cx));
+        if self.scene.is_some() {
+            root = root.child(div().flex_none().p_1().child(kit.tab(
+                "detached-verify",
+                if self.verification.is_open() {
+                    "Back to layout"
+                } else {
+                    "Verify window"
+                },
+                self.verification.is_open(),
+                cx.listener(|view, _, window, cx| {
+                    if view.verification.is_open() {
+                        view.verification.close();
+                    } else if let Some(scene) = &view.scene {
+                        view.verification.inspect_detached(
+                            &scene.data(),
+                            scene.native_ready,
+                            scene.shared_revision.unwrap_or_default(),
+                            window,
+                        );
+                    }
+                    cx.notify();
+                }),
+            )));
+        }
+        if let Some(panel) = self
+            .verification
+            .panel(kit, cx, |view| &mut view.verification)
+        {
+            return root.child(panel);
+        }
+        self.verification.frame = Default::default();
         let (body, overlay) = if let Some(scene) = &self.scene {
             let weak = cx.entity().downgrade();
             let intents = Intents::new(move |_, intent, _, cx| {
                 let _ = weak.update(cx, |view, cx| view.input(intent, cx));
             });
             let data = scene.data();
-            let renderer = data.renderer(&self.view, intents);
+            let renderer = data
+                .renderer(&self.view, intents)
+                .inspect(&self.verification.frame);
             (
                 div()
                     .when_some(scene.issue.clone(), |el, issue| {
@@ -390,27 +454,19 @@ impl Render for Detached {
                 None,
             )
         };
-        div()
-            .id("detached-layout")
-            .relative()
-            .key_context("CrabTimeLab")
-            .on_action(|_: &NextControl, window, cx| window.focus_next(cx))
-            .on_action(|_: &PreviousControl, window, cx| window.focus_prev(cx))
-            .on_action(
-                cx.listener(|view, _: &ClosePresentation, _, cx| view.input(Intent::Dismiss, cx)),
-            )
-            .size_full()
-            .bg(rgb(kit.canvas))
-            .text_color(rgb(kit.text))
-            .child(
-                div()
-                    .id("detached-layout-scroll")
-                    .size_full()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
-                    .p_4()
-                    .child(body),
-            )
-            .children(overlay)
+        root.on_action(
+            cx.listener(|view, _: &ClosePresentation, _, cx| view.input(Intent::Dismiss, cx)),
+        )
+        .child(
+            div()
+                .id("detached-layout-scroll")
+                .flex_1()
+                .min_h(px(0.))
+                .overflow_y_scroll()
+                .track_scroll(&self.scroll)
+                .p_4()
+                .child(body),
+        )
+        .children(overlay)
     }
 }

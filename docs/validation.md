@@ -1,5 +1,61 @@
 # Validation
 
+For the local layout verifier, reusable scenarios and proposed publication
+criteria, see the [verification roadmap](verification.md).
+
+## Extended verifier and publication gates
+
+Windows MSVC working tree based on `95bb062`, Chrome 159, Node 24.24.0 and
+SpaceTimeDB 2.19.0. Browser, desktop and server release builds succeeded.
+The locked release workspace suite passed 106 tests, with four ignored by
+default. Two of those ran separately on fresh disposable databases:
+`dynamic_lab_revision_and_permissions` (including direct publication of an
+orphaned screen, rejected before revision 1) and
+`shared_draft_permissions_merge_review_and_publish`. Three Python schema
+tests passed with a mocked compiler/publisher, including replacement of the
+original compiled file after review.
+
+- In Chromium, an empty shared draft failed the contract at revision 1.
+  Adding a notice produced one painted component and no failures at
+  revision 2. A separate browser popup reported a 720 × 470 viewport and
+  local bounds for the counter and action.
+- Studio reported seven editor regions and rejected the empty post's
+  publishable-content check. In preview the filled test post reported six
+  regions and no failures. Its title and body were absent from intercepted
+  report JSON. A clipped body remained unverified.
+- Horizon Home reported seven painted regions and reflowed Operations four.
+  The [visual suite](verification.md#automated-screenshot-comparisons) matched
+  all seven repeat captures exactly. Substituting Home for Operations at
+  1384 × 899 changed 791,270 pixels above threshold. The WebOnly staging
+  script accepted a matching test baseline on a new isolated channel. With
+  an incorrect and incomplete reference set it refused revision 2, left no
+  revision 2 directory and preserved the previous feed hash.
+- Source analysis of `verification/probe.rs` and `operations-layers.json`
+  identified both client entry points. An unindexed path produced a nonzero exit.
+
+These are repeatability checks, not approval of the visual design. This run
+did not exercise Windows UI interaction, signed installation, production
+activation or the other two ignored database tests.
+
+## Layout verifier recheck
+
+Working tree based on `95bb062`, Windows MSVC, pinned toolchain. Desktop,
+browser and server release builds succeeded. `cargo test --locked --offline
+--release --workspace --quiet` passed 99 tests with four live tests ignored.
+Seven verifier cases include missing collections, changed native capabilities,
+cyclic dependencies, mismatched filters, stale events and invalid paint.
+
+In headless Chrome 159 at 1384 × 899 with a disposable SpaceTimeDB server,
+a reader inspected a published V1 counter with a disabled Increment control.
+The Components example reported matching filters and nine painted nodes. A
+blank Builder draft failed layout validation. For the Presentation test,
+browser automation intercepted the clipboard JSON and used the reported
+centers of nodes 1 and 7 to click Page and Increment. The sample moved from
+4 to 5, both screen plans were reused and the unmounted screen remained
+unverified. Separate SQL reads of `dynamic_lab_counter` before and after
+showed 0 both times. This run did not test OS clipboard delivery, native
+window interaction or an authorized writer's server-side isolation.
+
 The counter/notes measurements below are historical, from before the blog editor was added. For the current workflows see [CrabTime Journal](blog.md) and [Build and extend CrabTime](build-and-extend.md).
 
 ## Layout and Horizon regression checks

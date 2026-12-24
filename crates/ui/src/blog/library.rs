@@ -94,7 +94,10 @@ fn entries<'a>(
 impl Journal {
     fn return_to_studio(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(editor) = &self.editor {
-            let field = editor.preview.as_ref().unwrap_or(&editor.body);
+            let field = editor
+                .preview
+                .as_ref()
+                .map_or(&editor.body, |(preview, _)| preview);
             window.focus(&field.read(cx).focus.clone(), cx);
         }
         self.navigate(Route::Studio, cx);

@@ -1,6 +1,8 @@
 #Requires -Version 7.0
 [CmdletBinding()]
-param([string]$Notes = 'Local CrabTime development release.')
+param([string]$Notes = 'Local CrabTime development release.',
+      [string]$VisualBaseline,
+      [string]$Chrome = 'target/tools/chrome-win64/chrome.exe')
 
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
@@ -24,7 +26,7 @@ try {
     & (Join-Path $PSScriptRoot 'stage-release.ps1') -Revision $revision -Site $site `
         -CertificateThumbprint $publisher.Thumbprint -NotesFile $notesFile `
         -Database 'crabtime-journal' -JournalEndpoint 'http://127.0.0.1:3100' `
-        -Development -LocalWebRoot
+        -Development -LocalWebRoot -VisualBaseline $VisualBaseline -Chrome $Chrome
 } finally {
     if (Test-Path -LiteralPath $notesFile) { Remove-Item -LiteralPath $notesFile }
 }

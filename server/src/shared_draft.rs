@@ -130,7 +130,7 @@ pub fn review_lab_draft(ctx: &ReducerContext, expected: u64) -> Result<(), Strin
     let mut draft = draft_for_edit(ctx)?;
     check_revision(&draft, expected)?;
     let interface = shared::decode(&draft.definition)?;
-    interface.encode()?;
+    interface.publication_payload()?;
     crate::native_lab::validate(&interface)?;
     draft.in_review = true;
     append(ctx, &mut draft, "Requested layout review".into())?;

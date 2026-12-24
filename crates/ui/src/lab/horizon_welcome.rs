@@ -112,7 +112,12 @@ pub(super) fn rail(cx: &Context<Portal>) -> Div {
     )
 }
 
-pub(super) fn operations(width: f32, detail: Option<Div>, cx: &Context<Portal>) -> Div {
+pub(super) fn operations(
+    width: f32,
+    detail: Option<Div>,
+    inspection: &NativeFrame,
+    cx: &Context<Portal>,
+) -> Div {
     let frame = crate::lab::horizon_operations::scene();
     if width >= frame.width() {
         let parts = frame.parts();
@@ -124,9 +129,9 @@ pub(super) fn operations(width: f32, detail: Option<Div>, cx: &Context<Portal>) 
             .min_h(px(frame.height()))
             .child(parts[0].piece().absolute())
             .child(parts[1].piece().absolute())
-            .child(masthead(Page::Operations, 1728., cx))
+            .child(inspection.region(Region::Header, masthead(Page::Operations, 1728., cx)))
             .children(detail)
-            .child(parts[4].piece())
+            .child(inspection.region(Region::OperationsFrame, parts[4].piece()))
             .child(
                 div()
                     .absolute()
@@ -135,8 +140,8 @@ pub(super) fn operations(width: f32, detail: Option<Div>, cx: &Context<Portal>) 
                     .child(parts[5].piece()),
             );
     }
-    reflow::render(width, detail, |available| {
-        masthead(Page::Operations, available, cx)
+    reflow::render(width, detail, inspection, |available| {
+        inspection.region(Region::Header, masthead(Page::Operations, available, cx))
     })
 }
 
@@ -223,7 +228,14 @@ impl Portal {
                             .pl(px(left))
                             .pr(px(right))
                             .pb_6()
-                            .when(desktop, |el| el.child(masthead(Page::Home, available, cx)))
+                            .when(desktop, |el| {
+                                el.child(
+                                    self.inspection.region(
+                                        Region::Header,
+                                        masthead(Page::Home, available, cx),
+                                    ),
+                                )
+                            })
                             .child(
                                 flow()
                                     .pt(px(if desktop { 32. } else { 16. }))

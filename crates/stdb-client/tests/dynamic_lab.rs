@@ -275,6 +275,15 @@ fn dynamic_lab_revision_and_permissions() {
         LabWrite::Publish(example(false)),
         Some("administrator"),
     );
+    let mut orphan = crabtime_domain::lab::presentation_example();
+    orphan.home = 2;
+    orphan.chrome.screen_tabs = false;
+    write(
+        &admin,
+        0,
+        LabWrite::Publish(orphan.encode().unwrap()),
+        Some("Unreachable screen"),
+    );
     write(&admin, 0, LabWrite::Publish(example(false)), None);
     assert_eq!(
         snapshot(&reader, 1, Some(0), false).unwrap().screens.len(),

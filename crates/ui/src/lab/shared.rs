@@ -30,6 +30,10 @@ enum Input {
 }
 
 impl SharedBuilder {
+    pub(super) fn revision(&self) -> Option<u64> {
+        self.snapshot.as_ref().map(|view| view.draft.revision)
+    }
+
     pub(super) fn layout_data<'a>(&'a self, lab: &'a super::DynamicLab) -> Option<LayoutData<'a>> {
         let interface = self.definition()?;
         let projection = if lab.workflow_ready && lab.projection.initialized() {
@@ -241,7 +245,9 @@ impl Lab {
             .sections
             .iter()
             .find(|section| Some(section.id) == state.section);
-        let readiness = interface.encode();
+        let readiness = interface
+            .publication_payload()
+            .and_then(|_| lab.native.validate(interface));
         page =
             page.child(
                 kit.toolbar()
@@ -306,7 +312,7 @@ impl Lab {
                                     "Publish reviewed layout",
                                     Tone::Accent,
                                     false,
-                                    can_edit && draft.base == lab.revision,
+                                    can_edit && readiness.is_ok() && draft.base == lab.revision,
                                     cx.listener(move |board, _, _, cx| {
                                         board.send_shared(SharedWrite::Publish(revision), cx)
                                     }),
@@ -561,6 +567,7 @@ impl Lab {
             .expect("shared layout was checked above");
         let preview = layout
             .renderer(&state.preview, Self::layout_intents(cx))
+            .inspect(&self.verification.frame)
             .editor_interface(interface, selection);
         div()
             .flex()

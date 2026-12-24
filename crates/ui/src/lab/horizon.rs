@@ -1,5 +1,6 @@
 //! Native rendering of the supplied Horizon OS mockup. All state is local to
 //! the tab; the sample account, events, and contracts are not journal records.
+use super::verification::{NativeFrame, Region};
 use gpui::{
     App, Bounds, ClickEvent, Context, Div, ElementId, FontWeight, Image, ImageFormat, ObjectFit,
     Role, ScrollHandle, SharedString, Stateful, Window, canvas, div, fill, img, linear_color_stop,
@@ -119,6 +120,7 @@ mod welcome;
 
 #[derive(Default)]
 pub(super) struct Portal {
+    pub(super) inspection: NativeFrame,
     page: Page,
     mobile_menu: Option<MobileMenu>,
     detail: Option<Detail>,
@@ -295,7 +297,38 @@ impl Icon {
 impl Render for Portal {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let width = f32::from(window.viewport_size().width);
+        self.inspection.begin(
+            self.page.label(),
+            window,
+            &[Region::Header, Region::Content],
+        );
+        match self.page {
+            Page::Home => {
+                self.inspection.expect(&[
+                    Region::Operation,
+                    Region::Signup,
+                    Region::Bulletin,
+                    Region::Squadron,
+                    Region::Contracts,
+                ]);
+                let (count, _) = self.signup();
+                let valid = count <= self.operation.capacity
+                    && self.operation.signed_up.checked_add(u8::from(self.joined)) == Some(count);
+                self.inspection.check(
+                    "Local signup and capacity",
+                    valid
+                        .then_some(())
+                        .ok_or("Signup count inconsistent with membership or capacity"),
+                );
+            }
+            Page::Operations if width >= 1920. => {
+                self.inspection.expect(&[Region::OperationsFrame])
+            }
+            Page::Operations => self.inspection.expect(&[Region::Schedule, Region::Sidebar]),
+            _ => {}
+        }
         if width < reflow::MOBILE_WIDTH {
+            self.inspection.expect(&[Region::MobileMenu]);
             let body = self.render_horizon(window, cx);
             return self.mobile_layout(width, body, cx).into_any_element();
         }
@@ -305,7 +338,10 @@ impl Render for Portal {
             .size_full()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
-            .child(self.render_horizon(window, cx))
+            .child(
+                self.inspection
+                    .region(Region::Content, self.render_horizon(window, cx)),
+            )
             .into_any_element()
     }
 }
@@ -376,7 +412,17 @@ impl Portal {
                 portal.mobile_menu = None;
                 cx.notify();
             }))
-            .child(reflow::mobile_header(width, logo, hamburger))
+            .child(
+                self.inspection.region(
+                    Region::Header,
+                    reflow::mobile_header(
+                        width,
+                        logo,
+                        self.inspection
+                            .control(Region::MobileMenu, Some(true), hamburger),
+                    ),
+                ),
+            )
             .child(
                 div()
                     .id("horizon-scroll")
@@ -384,7 +430,7 @@ impl Portal {
                     .flex_1()
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
-                    .child(body),
+                    .child(self.inspection.region(Region::Content, body)),
             )
             .when_some(self.mobile_menu, |el, menu| {
                 let dismiss = div()
@@ -481,7 +527,7 @@ impl Portal {
                 .w_full()
                 .bg(rgb(NIGHT))
                 .font_family(ROOT)
-                .child(welcome::operations(width, detail, cx));
+                .child(welcome::operations(width, detail, &self.inspection, cx));
         }
         if self.page == Page::Home {
             return self.welcome(width, cx);
@@ -590,7 +636,12 @@ impl Portal {
                     .pr(px(right))
                     .pb_6()
                     .when(rail, |el| {
-                        el.child(welcome::masthead(state.page, available, cx))
+                        el.child(
+                            self.inspection.region(
+                                Region::Header,
+                                welcome::masthead(state.page, available, cx),
+                            ),
+                        )
                     })
                     .child(
                         flow()
@@ -624,16 +675,22 @@ impl Portal {
             .w(px(layout.main))
             .min_w(px(0.))
             .gap_6()
-            .child(self.horizon_operation(cx))
-            .child(welcome::news(layout.main, cx));
+            .child(
+                self.inspection
+                    .region(Region::Operation, self.horizon_operation(cx)),
+            )
+            .child(
+                self.inspection
+                    .region(Region::Bulletin, welcome::news(layout.main, cx)),
+            );
         div()
             .flex()
             .flex_wrap()
             .items_start()
             .gap(px(GRID_GAP))
             .child(ops)
-            .child(squad)
-            .child(contracts)
+            .child(self.inspection.region(Region::Squadron, squad))
+            .child(self.inspection.region(Region::Contracts, contracts))
     }
 
     fn horizon_operation(&self, cx: &mut Context<Self>) -> Div {
@@ -738,23 +795,27 @@ impl Portal {
                                             .flex_wrap()
                                             .gap_2()
                                             .child(
-                                                control(
-                                                    fields[5].parts()[0]
-                                                        .panel()
-                                                        .w(px(78.))
-                                                        .h(px(34.))
-                                                        .items_center()
-                                                        .justify_center(),
-                                                    "horizon-signup",
-                                                    action,
-                                                    cx.listener(|portal, _, _, cx| {
-                                                        portal.joined = !portal.joined;
-                                                        cx.notify();
-                                                    }),
-                                                )
-                                                .child(
-                                                    text(action, 16., NIGHT)
-                                                        .font_weight(FontWeight::SEMIBOLD),
+                                                self.inspection.control(
+                                                    Region::Signup,
+                                                    Some(true),
+                                                    control(
+                                                        fields[5].parts()[0]
+                                                            .panel()
+                                                            .w(px(78.))
+                                                            .h(px(34.))
+                                                            .items_center()
+                                                            .justify_center(),
+                                                        "horizon-signup",
+                                                        action,
+                                                        cx.listener(|portal, _, _, cx| {
+                                                            portal.joined = !portal.joined;
+                                                            cx.notify();
+                                                        }),
+                                                    )
+                                                    .child(
+                                                        text(action, 16., NIGHT)
+                                                            .font_weight(FontWeight::SEMIBOLD),
+                                                    ),
                                                 ),
                                             )
                                             .child(detail_control(

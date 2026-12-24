@@ -7,7 +7,9 @@ mod toolbar;
 use crate::{
     Journal, Route,
     after_dark::{EDGE, INSET, MINT, MUTED, PEACH, action, label},
-    button, panel,
+    button,
+    lab::verification::Region,
+    panel,
 };
 use crabtime_domain::blog::{
     BlockKind, Document, DraftPatch, ImageAttachment, ImageSide, https_link, image_type,
@@ -32,6 +34,22 @@ pub(super) use field::{SendNote, bind_keys};
 struct Form {
     title: String,
     document: Rc<Document>,
+}
+
+impl Form {
+    fn content_check(&self) -> Result<(), &'static str> {
+        if crabtime_domain::blog::title(&self.title)?.is_empty() || !self.document.has_content() {
+            return Err("Give the post a title and some content before publishing");
+        }
+        Ok(())
+    }
+
+    fn publication_check(&self, reviewed: &Form) -> Result<(), &'static str> {
+        if self != reviewed {
+            return Err("The draft changed. Reopen Preview before publishing.");
+        }
+        self.content_check()
+    }
 }
 
 struct FindPanel {
@@ -80,7 +98,7 @@ pub(super) struct Editor {
     saved: Form,
     pending: Option<(Form, WriteKind)>,
     unconfirmed: Option<Form>,
-    preview: Option<Entity<Field>>,
+    preview: Option<(Entity<Field>, Form)>,
     find: Option<FindPanel>,
     outline: bool,
     ribbon: Option<Ribbon>,
@@ -243,9 +261,11 @@ impl Journal {
             WriteKind::Snapshot
         };
         let result = (|| -> Result<(), String> {
-            let _ = crabtime_domain::blog::title(&form.title)?;
-            if publish && (form.title.is_empty() || !form.document.has_content()) {
-                return Err("Give the post a title and some content before publishing".into());
+            if publish {
+                let (_, reviewed) = editor.preview.as_ref().ok_or("Open Preview first")?;
+                form.publication_check(reviewed)?;
+            } else {
+                crabtime_domain::blog::title(&form.title)?;
             }
             if let Some(patch) = patch {
                 client.patch_draft(editor.id, editor.revision, patch.encode()?)
@@ -382,13 +402,14 @@ impl Journal {
                 let focus = editor.body.read(cx).focus.clone();
                 window.focus(&focus, cx);
             } else {
-                let Form { title, document } = editor.form(cx);
-                let title = if title.is_empty() {
-                    "Untitled post".into()
+                let form = editor.form(cx);
+                let title = if form.title.is_empty() {
+                    "Untitled post"
                 } else {
-                    title
+                    &form.title
                 };
-                editor.preview = Some(cx.new(|cx| Field::article(&title, &document, cx)));
+                let preview = cx.new(|cx| Field::article(title, &form.document, cx));
+                editor.preview = Some((preview, form));
             }
             cx.notify();
         }
@@ -824,10 +845,12 @@ impl Journal {
     }
 
     pub(super) fn render_dashboard(
-        &self,
+        &mut self,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        self.inspection
+            .begin("Studio", window, &[Region::Library, Region::NewPost]);
         let switching = self
             .editor
             .as_ref()
@@ -857,19 +880,59 @@ impl Journal {
                             .flex_wrap()
                             .gap_2()
                             .child(button(
-                                "open-library",
-                                "Library ↗",
+                                "studio-verify",
+                                "Verify",
                                 true,
-                                cx.listener(|board, _, _, cx| {
-                                    board.navigate(Route::StudioLibrary, cx)
+                                cx.listener(|journal, _, _, cx| {
+                                    let mut report = journal.inspection.snapshot();
+                                    if let Some(editor) = &journal.editor {
+                                        let form = editor.form(cx);
+                                        let roundtrip = form
+                                            .document
+                                            .encode()
+                                            .and_then(|wire| Document::decode(&wire))
+                                            .and_then(|decoded| {
+                                                (decoded == *form.document)
+                                                    .then_some(())
+                                                    .ok_or("Document changed during serialization")
+                                            });
+                                        report.check("Document round-trip", roundtrip);
+                                        report.check("Publishable content", form.content_check());
+                                        if let Some((_, reviewed)) = &editor.preview {
+                                            report.check(
+                                                "Matches reviewed preview",
+                                                (reviewed == &form)
+                                                    .then_some(())
+                                                    .ok_or("Preview is stale"),
+                                            );
+                                        }
+                                    }
+                                    journal.inspection_report = Some(report);
+                                    cx.notify();
                                 }),
                             ))
-                            .child(action(
-                                "new-post",
-                                "+ New post",
-                                true,
-                                switching,
-                                cx.listener(Self::new_blog_draft),
+                            .child(self.inspection.control(
+                                Region::Library,
+                                Some(true),
+                                button(
+                                    "open-library",
+                                    "Library ↗",
+                                    true,
+                                    cx.listener(|board, _, _, cx| {
+                                        board.navigate(Route::StudioLibrary, cx)
+                                    }),
+                                ),
+                            ))
+                            .child(self.inspection.control(
+                                Region::NewPost,
+                                Some(switching),
+                                action(
+                                    "new-post",
+                                    "+ New post",
+                                    true,
+                                    switching,
+                                    cx.listener(Self::new_blog_draft),
+                                ),
                             )),
                     ),
             );
@@ -951,8 +1014,24 @@ impl Journal {
         };
         let words = body.summary().words;
         let previewing = editor.preview.is_some();
+        self.inspection.expect(&[Region::Save, Region::Preview]);
+        self.inspection.expect(if previewing {
+            &[Region::Publish, Region::Reader]
+        } else {
+            &[Region::Title, Region::Toolbar, Region::Body]
+        });
+        let preview_current = editor
+            .preview
+            .as_ref()
+            .is_none_or(|(_, reviewed)| *reviewed == form);
+        self.inspection.check(
+            "Connected, current revision and no pending save",
+            enabled
+                .then_some(())
+                .ok_or("Disconnected, stale revision or outstanding save"),
+        );
         let headings = (editor.outline && !previewing).then(|| body.headings().collect());
-        let publishable = !form.title.is_empty() && form.document.has_content();
+        let publishable = form.content_check().is_ok();
         let inspector = editor.inspector.as_ref().map(|inspector| {
             let (input, name, link) = match inspector {
                 Inspector::Link { input, .. } => (input, "EDIT LINK", true),
@@ -1037,20 +1116,20 @@ impl Journal {
                             }))))
                     .child(
                         div().flex().flex_wrap().gap_2()
-                            .child(button(
+                            .child(self.inspection.control(Region::Save, Some(enabled && (dirty || not_shared)), button(
                                 "save-draft", if creating { "Creating draft…" } else if not_shared { "Retry sharing" } else { "Save private draft" },
                                 enabled && (dirty || not_shared),
                                 cx.listener(|board, _, _, cx| board.write_blog(false, cx)),
-                            ))
-                            .child(button(
+                            )))
+                            .child(self.inspection.control(Region::Preview, Some(editor.pending.is_none()), button(
                                 "preview-post", if previewing { "Back to editing" } else { "Preview" },
                                 editor.pending.is_none(),
                                 cx.listener(|board, _, window, cx| board.preview_blog(window, cx)),
-                            ))
-                            .when(previewing, |el| el.child(action(
-                                "publish-post", "Publish now ↗", true, enabled && publishable,
-                                cx.listener(|board, _, _, cx| board.write_blog(true, cx)),
                             )))
+                            .when(previewing, |el| el.child(self.inspection.control(Region::Publish, Some(enabled && publishable && preview_current), action(
+                                "publish-post", "Publish now ↗", true, enabled && publishable && preview_current,
+                                cx.listener(|board, _, _, cx| board.write_blog(true, cx)),
+                            ))))
                             .child(button(
                                 "discard", if stale && !dirty { "Reload saved" } else { "Discard edits" },
                                 (dirty || stale) && editor.pending.is_none(),
@@ -1085,25 +1164,27 @@ impl Journal {
                             cx.listener(move |b, _, _, cx| b.resolve_draft(revision, merge::Prefer::Saved, cx))))))
             })
             .when(!previewing, |el| el
-                .child(div().child(label("POST TITLE"))
-                    .child(div().mt_1().text_2xl().font_weight(FontWeight::SEMIBOLD).child(editor.title.clone())))
-                .child(Self::render_editor_tools(editor, window, cx))
+                .child(self.inspection.region(Region::Title, div().child(label("POST TITLE"))
+                    .child(div().mt_1().text_2xl().font_weight(FontWeight::SEMIBOLD).child(editor.title.clone()))))
+                .child(self.inspection.region(Region::Toolbar, Self::render_editor_tools(editor, window, cx)))
                 .when_some(editor.picture_issue, |el, issue| el.child(div().text_sm().text_color(rgb(PEACH)).child(issue)))
                 .when_some(inspector, |el, inspector| el.child(inspector))
                 .when_some(self.render_find(editor, cx), |el, find| el.child(find))
                 .when_some(headings, |el, headings| el.child(Self::render_outline(headings, cx)))
-                .child(crate::after_dark::article_type().child(editor.body.clone()))
+                .child(self.inspection.region(Region::Body, crate::after_dark::article_type().child(editor.body.clone())))
                 .child(div().text_sm().text_color(rgb(MUTED))
                     .child("Ctrl+B / I / U format text · Ctrl+F finds text · Ctrl+S saves a private draft")))
-            .when_some(editor.preview.clone(), |el, preview| el.child(
+            .when_some(editor.preview.clone(), |el, (preview, _)| el.child(
                 div().flex().flex_col().gap_3()
                     .child(label("READER PREVIEW  /  NOT PUBLIC"))
-                    .child(if publishable {
+                    .child(if !preview_current {
+                        "The draft changed. Reopen Preview before publishing."
+                    } else if publishable {
                         "Check this version before publishing. Saving privately leaves the public version unchanged."
                     } else {
                         "Add a title and some content before publishing."
                     })
-                    .child(crate::after_dark::article_type().child(preview))))
+                    .child(self.inspection.region(Region::Reader, crate::after_dark::article_type().child(preview)))))
             .child(div().text_xs().text_color(rgb(MUTED)).child(format!(
                 "{words} {}  /  {} {}  /  {} min read",
                 if words == 1 { "word" } else { "words" },
@@ -1121,7 +1202,32 @@ impl Journal {
 
 #[cfg(test)]
 mod tests {
-    use super::next_match;
+    use super::{Form, next_match};
+
+    #[test]
+    fn publishing_requires_the_exact_preview_even_when_both_versions_are_valid() {
+        let mut form = Form {
+            title: "Initial".into(),
+            ..Form::default()
+        };
+        std::rc::Rc::make_mut(&mut form.document).blocks = vec![crabtime_domain::blog::Block {
+            spans: vec![crabtime_domain::blog::Span {
+                text: "Body".into(),
+                link: None,
+                marks: Default::default(),
+            }],
+            ..Default::default()
+        }];
+        let preview = form.clone();
+        assert!(form.publication_check(&preview).is_ok());
+        form.title.push('!');
+        assert!(form.publication_check(&preview).is_err());
+        form = preview.clone();
+        std::rc::Rc::make_mut(&mut form.document).blocks[0].spans[0]
+            .text
+            .push('!');
+        assert!(form.publication_check(&preview).is_err());
+    }
 
     #[test]
     fn find_navigation_wraps_and_visits_adjacent_matches() {

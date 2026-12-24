@@ -29,6 +29,15 @@ Open `http://127.0.0.1:8080/releases/1/CrabTimeSetup.exe` for the first developm
 
 ## Stage a release
 
+Staging runs the locked release workspace tests before signing. Add
+`-VisualBaseline <approved-directory> -Chrome <chromium-executable>` to
+`stage-release.ps1` or `stage-dev-release.ps1` to require a fresh screenshot
+comparison of the candidate web build. Follow the [capture procedure](verification.md#automated-screenshot-comparisons)
+first. A failed configured gate stops before activation and leaves evidence
+under `target/visual-release-*/`. Without `-VisualBaseline`, staging does not
+perform a visual comparison. Ignored integration tests still require their
+own disposable databases.
+
 Use PowerShell 7 on Windows, the pinned Rust and `wasm-bindgen` toolchain, and the Windows SDK `makeappx.exe` and `signtool.exe`. Run from the repository root. This stages files under `target/release-channel` without uploading or activating anything on your server:
 
 ```powershell

@@ -244,6 +244,8 @@ impl Render for Shell {
 }
 
 struct Journal {
+    inspection: lab::verification::NativeFrame,
+    inspection_report: Option<lab::verification::NativeReport>,
     connection: Connection,
     rows: Option<JournalRows>,
     search: Entity<TextField>,
@@ -282,6 +284,8 @@ impl Journal {
         let library_search = cx.new(|cx| TextField::search("Find a post…", cx));
         cx.observe(&library_search, |_, _, cx| cx.notify()).detach();
         Self {
+            inspection: Default::default(),
+            inspection_report: None,
             connection,
             picture_picker,
             presence_task: None,
@@ -411,6 +415,27 @@ impl Render for Journal {
         let route = self
             .route
             .unwrap_or(if admin { Route::Studio } else { Route::Home });
+        if route != Route::Studio || !admin {
+            self.inspection_report = None;
+        }
+        if let Some(report) = &self.inspection_report {
+            return div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .bg(rgb(NIGHT))
+                .child(div().p_2().child(button(
+                    "studio-inspection-close",
+                    "Back to Studio",
+                    true,
+                    cx.listener(|journal, _, _, cx| {
+                        journal.inspection_report = None;
+                        cx.notify();
+                    }),
+                )))
+                .child(report.panel())
+                .into_any_element();
+        }
         if route == Route::Studio && std::mem::take(&mut self.focus_opened_draft) {
             self.focus_draft_title(window, cx);
         }
@@ -563,7 +588,7 @@ impl Render for Journal {
                             ))),
                     ),
             );
-        page
+        page.into_any_element()
     }
 }
 

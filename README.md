@@ -55,6 +55,7 @@ The publisher starts its own **disposable, loopback-only** database and never to
 - [App ownership and interactive layout presentations](docs/app-architecture.md)
 - [Portable modules roadmap: Studio to Horizon 2 Databank](docs/portable-modules.md)
 - [Component library and themes roadmap: Horizon OS](docs/component-library.md)
+- [Inspect layouts, Studio and Horizon](docs/verification.md#verify-a-layout) · [Source analysis](docs/verification.md#source-dependency-analysis) · [Screenshot comparisons](docs/verification.md#automated-screenshot-comparisons) · [Publication gates](docs/verification.md#enforced-publication-gates)
 - [Lab implementation map and remaining roadmap](docs/lab-implementation.md)
 - [Studio, publishing, and editor permissions](docs/blog.md)
 - [Signed Dev releases, CrabTime Setup, and updates](docs/releases.md)
@@ -155,6 +156,7 @@ Open [http://127.0.0.1:8081/?trace=1](http://127.0.0.1:8081/?trace=1) in a brows
 | [`crates/module-bindings`](crates/module-bindings) | CLI-generated schema, reducer and query bindings used by both clients |
 | [`crates/stdb-client`](crates/stdb-client) | Shared SDK connection, typed subscriptions, draft assembly, writes, and reconnect handling |
 | [`crates/studio`](crates/studio) | Reusable GPUI editing and reading surface, buffer, formatting commands, and host palette |
+| [`crates/verify`](crates/verify) | Host-only Rust source analysis and PNG comparison tools |
 | [`crates/ui`](crates/ui) | Shared app shell and session, retained Journal and Lab views, Studio toolbar, collaboration, layout renderer and Horizon |
 | [`apps/desktop`](apps/desktop) | Windows app and Setup, update verification, and local diagnostics |
 | [`apps/web`](apps/web) | WASM bootstrap, browser routing, popups, file picker, schema UI and release updates |

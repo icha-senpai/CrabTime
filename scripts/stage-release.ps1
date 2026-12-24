@@ -12,6 +12,8 @@ param(
     [string]$Channel = 'release-channel',
     [switch]$Development,
     [switch]$LocalWebRoot,
+    [string]$VisualBaseline,
+    [string]$Chrome = 'target/tools/chrome-win64/chrome.exe',
     [string]$WasmBindgen,
     [string]$SdkBin
 )
@@ -130,6 +132,8 @@ try {
     }
     $web = Join-Path $work 'version/web'
     $null = New-Item -ItemType Directory -Path $web -Force
+    # Run the host suites before signing or changing the release build environment.
+    Invoke-BuildTool $cargo @('test', '--locked', '--release', '--workspace', '--quiet')
     $env:CARGO_TARGET_DIR = Join-Path $target 'release-build'
     $env:CRABTIME_RELEASE_REVISION = [string]$Revision
     $env:CRABTIME_RELEASE_ORIGIN = $Site.AbsoluteUri
@@ -194,6 +198,23 @@ try {
     $stagedHead = Join-Path $work 'release.json'
     Copy-Item -LiteralPath 'apps/web/index.html' -Destination $stagedIndex
     [IO.File]::WriteAllText($stagedHead, $envelope)
+    # Gate before moving either the immutable version or the active manifest.
+    if ($VisualBaseline) {
+        $evidence = Join-Path $target ('visual-release-' + [guid]::NewGuid().ToString('N'))
+        $null = New-Item -ItemType Directory -Path $evidence
+        $captures = Join-Path $evidence 'captures'
+        "Visual verification evidence: $evidence"
+        Invoke-BuildTool node @('scripts/capture-verification.mjs', $Chrome, $web, $captures, $stagedIndex)
+        Invoke-BuildTool $cargo @('run','--release','--locked','--quiet','-p','crabtime-verify','--',
+            'compare','scripts/visual-suite.json',$VisualBaseline,$captures,(Join-Path $evidence 'diff'))
+        $inputs = (Get-Content -LiteralPath (Join-Path $captures 'inputs.json') -Raw | ConvertFrom-Json -AsHashtable).inputs
+        foreach ($name in '/', '/crabtime.js', '/crabtime_bg.wasm') {
+            $asset = if ($name -eq '/') { $stagedIndex } else { Join-Path $web $name.Substring(1) }
+            if ((Get-FileHash -LiteralPath $asset -Algorithm SHA256).Hash -ne $inputs[$name]) {
+                throw "The staged web asset $name no longer matches the visual evidence."
+            }
+        }
+    }
     [IO.Directory]::Move((Join-Path $work 'version'), $versionDir)
     [IO.File]::Move($stagedIndex, (Join-Path $channelRoot 'index.html'), $true)
     [IO.File]::Move($stagedHead, $head, $true)

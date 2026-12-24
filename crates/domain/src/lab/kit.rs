@@ -171,7 +171,7 @@ impl Component {
         }
     }
 
-    fn required_collection(&self) -> Option<DataSet> {
+    pub fn required_collection(&self) -> Option<DataSet> {
         match self {
             Self::Filter { source, .. } | Self::Record { source, .. } => Some(*source),
             Self::Button { action, .. } => action.source(),

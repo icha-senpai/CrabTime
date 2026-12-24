@@ -15,6 +15,9 @@ to publish a module, change the shared Journal or activate a release.
 | Build a target or extend a feature | [Build and extend](build-and-extend.md) · [Compatibility](compatibility.md) | Source map, target matrix, bindings and SDK constraints |
 | Try the original server-driven counter | [Dynamic UI Lab](dynamic-lab.md) | V1 example, isolated Lab admin and revision rollback |
 | Compose a workflow or test a popup | [UI workbench](ui-workbench.md) · [Interaction model](interaction-model.md) | V2 screens, actions, previews, presentation and write boundaries |
+| Check a draft or inspect a rendered component | [Verify a layout](verification.md#verify-a-layout) | Local checks, dependency impact, GPUI observations and JSON reports |
+| Inspect Studio, Horizon or a popup | [Native and detached verification](verification.md#native-features-and-secondary-windows) | Named regions, child geometry and revision scope |
+| Analyze a Rust edit or compare captures | [Source graph](verification.md#source-dependency-analysis) · [Visual suite](verification.md#automated-screenshot-comparisons) · [Publication gates](verification.md#enforced-publication-gates) | Offline CLI, Chromium capture and blocking checks |
 | Invite an agent to edit a draft | [Shared draft](agent-workbench.md) | Scoped edits, review and human publication; not the local Builder draft |
 | Change one client's look | [BYOUI Lab](byoui-lab.md) | Local skin, validation and restore |
 | Use or reimport the Horizon designs | [Horizon OS](horizon-os.md) · [Penpot to GPUI](penpot-to-gpui.md) | Page behavior, original assets, extraction and responsive fidelity |
@@ -32,6 +35,7 @@ to publish a module, change the shared Journal or activate a release.
 | [Lab implementation map](lab-implementation.md) | Partial, by area | Which parts of the original plans exist, and what remains? |
 | [Portable modules](portable-modules.md) | Approved direction | How could Studio serve both Journal and a future Horizon 2 Databank? |
 | [Component library and themes](component-library.md) | Approved direction | How could a Horizon card become a reusable, editable Builder preset? |
+| [Verification architecture](verification.md) | Partial | What can the local layout verifier check, and what evidence should travel with a feature? |
 | [Interaction decisions](interaction-model.md#open-decisions) | Deferred | Which shared behaviors still need product decisions? |
 
 Keep the two original v0.1 documents as **historical design inputs**, not

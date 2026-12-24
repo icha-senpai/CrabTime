@@ -148,8 +148,10 @@ class Publisher:
             review_rust = table_code(table)[0]
         else:
             raise ValueError("Unknown schema operation.")
-        reviewed = self.directory / "reviewed.wasm"
-        shutil.copyfile(artifact, reviewed)
+        # Pin immutable bytes, not a reusable pathname that can be replaced
+        # by a later build or a failed review.
+        reviewed = artifact.read_bytes()
+        check(bool(reviewed), "The compiled module is empty.")
         plan = secrets.token_urlsafe(20)
         self.pending = (plan, tables, reviewed, migration, table["name"])
         return {"plan": plan, "summary": summary, "rust": review_rust, "migration": migration_rust}
@@ -157,9 +159,13 @@ class Publisher:
     def apply(self, body):
         check(self.pending and self.pending[0] == body.get("plan"),
               "That review is no longer current. Generate a new review.")
-        _, tables, artifact, migration, name = self.pending
+        plan, tables, reviewed, migration, name = self.pending
         # One-shot plan; a failed or uncertain publication requires re-review.
         self.pending = None
+        artifact = self.directory / f"approved-{plan}.wasm"
+        with artifact.open("xb") as output:
+            output.write(reviewed)
+        check(artifact.read_bytes() == reviewed, "The approved artifact changed.")
         self.publish(artifact, migration)
         self.tables = tables
         return {"tables": self.tables, "name": name}

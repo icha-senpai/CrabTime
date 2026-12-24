@@ -36,6 +36,10 @@ does not create tables or install business logic.
 
 ## Screens, workspace chrome and tool order
 
+Choose **Verify** to inspect the current layout's dependencies, compare the
+latest GPUI paint with the definition and see which checks lack evidence.
+See [Verify a layout](verification.md#verify-a-layout) for a worked example.
+
 Use **+ Screen** for another destination and **Make home** to choose the entry
 screen. Under **Outline → Workspace chrome**, show or hide screen tabs and
 use **Move screen earlier/later** to change their order. If you hide tabs,

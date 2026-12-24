@@ -3,6 +3,7 @@
 //! and paints. Only small, intrinsic-size pieces (icons, chips, etc.) keep
 //! their local Penpot coordinates. There's no screen-wide scale factor.
 use super::Layer;
+use crate::lab::verification::{NativeFrame, Region};
 use gpui::{
     Div, Image, ObjectFit, div, img, linear_color_stop, linear_gradient, prelude::*, px, rgb, rgba,
 };
@@ -159,7 +160,8 @@ pub(in crate::lab) fn backdrop() -> Div {
 pub(in crate::lab) fn render(
     width: f32,
     detail: Option<Div>,
-    masthead: impl FnOnce(f32) -> Div,
+    inspection: &NativeFrame,
+    masthead: impl FnOnce(f32) -> gpui::AnyElement,
 ) -> Div {
     let regions = regions();
     let columns = Columns::for_width(width);
@@ -233,8 +235,8 @@ pub(in crate::lab) fn render(
                         .gap_8()
                         .items_start()
                         .when(columns == Columns::Stacked, |el| el.flex_col())
-                        .child(main)
-                        .child(sidebar),
+                        .child(inspection.region(Region::Schedule, main))
+                        .child(inspection.region(Region::Sidebar, sidebar)),
                 ),
         )
 }

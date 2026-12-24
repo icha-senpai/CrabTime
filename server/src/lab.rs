@@ -77,13 +77,22 @@ pub fn rollback_dynamic_lab(
         .revision()
         .find(target_revision)
         .ok_or("Revision is not in Dynamic Lab history")?;
-    publish(ctx, expected_revision, historical.definition)
+    install(ctx, expected_revision, historical.definition, true)
 }
 
 pub(crate) fn publish(
     ctx: &ReducerContext,
     expected_revision: u64,
     definition: String,
+) -> Result<(), String> {
+    install(ctx, expected_revision, definition, false)
+}
+
+fn install(
+    ctx: &ReducerContext,
+    expected_revision: u64,
+    definition: String,
+    historical: bool,
 ) -> Result<(), String> {
     let table = ctx.db.dynamic_lab();
     let active = table.id().find(INSTANCE);
@@ -92,6 +101,9 @@ pub(crate) fn publish(
         return Err("Dynamic Lab revision changed; review the current revision".into());
     }
     let interface = Interface::decode(&definition)?;
+    if !historical {
+        interface.publication_payload()?;
+    }
     crate::native_lab::validate(&interface)?;
     if interface.version == KIT_VERSION {
         crate::workbench::seed(ctx);

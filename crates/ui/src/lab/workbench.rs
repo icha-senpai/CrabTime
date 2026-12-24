@@ -342,7 +342,7 @@ impl Draft {
     }
 
     fn payload(&self) -> Result<String, String> {
-        self.interface.encode().map_err(|issue| match issue {
+        self.interface.publication_payload().map_err(|issue| match issue {
             "Invalid number of sections" => self.interface.screens.iter()
                 .find(|screen| screen.sections.is_empty())
                 .map(|screen| format!("Add a component to “{}” before publishing.", screen.title))
@@ -592,7 +592,9 @@ impl Lab {
         let layout = bench
             .layout_data(&self.dynamic_lab, Surface::Gallery)
             .expect("gallery has a built-in layout");
-        let renderer = layout.renderer(&bench.gallery_view, Self::layout_intents(cx));
+        let renderer = layout
+            .renderer(&bench.gallery_view, Self::layout_intents(cx))
+            .inspect(&self.verification.frame);
         let disposition = match bench.stress {
             Condition::Normal => "Sample records. Actions do not write to the database.",
             Condition::Loading => "Simulated loading · awaiting first snapshot.",
@@ -1020,8 +1022,11 @@ impl Lab {
         let layout = bench
             .layout_data(lab, Surface::Draft)
             .expect("draft was checked above");
-        let preview =
-            |cx: &Context<Self>| layout.renderer(&bench.preview_view, Self::layout_intents(cx));
+        let preview = |cx: &Context<Self>| {
+            layout
+                .renderer(&bench.preview_view, Self::layout_intents(cx))
+                .inspect(&self.verification.frame)
+        };
         let preview_header = |cx: &mut Context<Self>| {
             kit.toolbar()
                 .child(

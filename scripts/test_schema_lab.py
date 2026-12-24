@@ -53,6 +53,7 @@ class SchemaLabTest(unittest.TestCase):
                 publisher.apply(second)
             third = publisher.review(request)
             artifact.write_bytes(b"different build")
+            (root / "reviewed.wasm").write_bytes(b"replacement at the former review path")
             response = publisher.apply(third)
             self.assertEqual(response["name"], "camera_gear")
             reviewed, is_migration = publisher.publish.call_args.args
