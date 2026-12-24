@@ -42,12 +42,7 @@ impl Plan {
                 let component = &node.component;
                 let source = match component.binding() {
                     Some(Binding::Records(source)) => Some(source),
-                    Some(Binding::Measure(metric)) => Some(match metric {
-                        Metric::OpenIncidents | Metric::AssignedIncidents => DataSet::Incidents,
-                        Metric::PendingRequests
-                        | Metric::ApprovedRequests
-                        | Metric::StockRemaining => DataSet::Inventory,
-                    }),
+                    Some(Binding::Measure(metric)) => Some(metric.source()),
                     Some(Binding::Trigger(action)) => {
                         if let Some((target, _)) = action.destination() {
                             dependencies.push(Dependency::Screen(target));
@@ -73,6 +68,7 @@ impl Plan {
                             _ => catalog.contains_key(&id),
                         };
                         checks.push(Check {
+                            location: Some((screen.id, Some(node.id))),
                             rule: "Native binding",
                             status: if ready {
                                 Status::from(installed)
@@ -99,6 +95,7 @@ impl Plan {
                         .filter(|other| matches!(other.component, Component::Collection { source, .. } if source == required))
                         .map(|other| Dependency::Collection(other.id)).collect();
                     checks.push(Check {
+                        location: Some((screen.id, Some(node.id))),
                         rule: "Local collection",
                         status: Status::from(!providers.is_empty()),
                         evidence: format!(
@@ -237,6 +234,7 @@ impl Graph {
                 .plans
                 .keys()
                 .map(|id| Check {
+                    location: Some((*id, None)),
                     rule: "Declared route",
                     status: Status::from(self.reachable.contains(id)),
                     evidence: format!(

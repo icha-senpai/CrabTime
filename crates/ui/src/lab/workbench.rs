@@ -1,3 +1,4 @@
+mod desk;
 use super::Lab;
 use super::{
     DynamicLab, Tab,
@@ -13,6 +14,8 @@ use crabtime_stdb_client::{LabWrite, LabWriteError};
 use gpui::{Context, Div, ElementId, ScrollHandle, div, point, prelude::*, px};
 
 pub(super) struct Workbench {
+    desk: desk::Desk,
+    live: Option<desk::Desk>,
     draft: Option<Draft>,
     pub preview_view: ViewState,
     pub gallery_view: ViewState,
@@ -38,6 +41,8 @@ impl Default for Workbench {
         let mut gallery_view = ViewState::default();
         gallery_view.adopt(&gallery);
         Self {
+            desk: desk::Desk::default(),
+            live: None,
             draft: None,
             gallery,
             gallery_view,
@@ -120,9 +125,11 @@ impl Workbench {
     }
 
     pub(super) fn can_restart(&self, published: Option<&Interface>) -> bool {
-        self.draft
-            .as_ref()
-            .is_none_or(|draft| Some(&draft.interface) == published)
+        self.desk.project_can_restart()
+            && (self.draft.is_none()
+                || self
+                    .publication_interface()
+                    .is_ok_and(|app| Some(&app) == published))
     }
 
     pub fn has_draft(&self) -> bool {
@@ -135,6 +142,7 @@ impl Workbench {
     }
 
     pub fn observed(&mut self, revision: u64, interface: &Interface) {
+        self.refresh_live_project(interface);
         let submitted = match &self.publication {
             Publication::Waiting { submission, .. } if revision >= submission.revision => {
                 let matched = revision == submission.revision && interface == &submission.interface;
@@ -150,8 +158,14 @@ impl Workbench {
             _ => false,
         };
         // Edits made while waiting are descendants of the submitted layout.
+        let identical = self
+            .publication_interface()
+            .is_ok_and(|app| &app == interface);
+        if identical {
+            self.desk.mark_published();
+        }
         if let Some(draft) = &mut self.draft
-            && (submitted || &draft.interface == interface)
+            && (submitted || identical)
         {
             draft.base = revision;
         }
@@ -232,6 +246,7 @@ struct Submission {
     interface: Interface,
 }
 
+#[derive(Clone)]
 struct Draft {
     interface: Interface,
     base: u64,
@@ -860,6 +875,7 @@ impl Lab {
                     !bench.publication.is_sending(), cx.listener(|lab, _, _, cx| {
                         let bench = &mut lab.dynamic_lab.workbench;
                         bench.draft = None;
+                        bench.desk.new_document();
                         bench.choose_draft = false;
                         bench.preview_epoch = bench.preview_epoch.wrapping_add(1);
                         bench.publication = Publication::Idle;
@@ -1840,7 +1856,7 @@ impl Lab {
             )
     }
 
-    fn lab_palette(&self, kit: Tokens, draft: &Draft, cx: &mut Context<Self>) -> Div {
+    fn available_parts(&self, draft: &Draft) -> (DataSet, Vec<Component>) {
         use Component::*;
         let native = &self.dynamic_lab.native;
         let source = match self.dynamic_lab.workbench.binding {
@@ -1912,6 +1928,12 @@ impl Lab {
             action: Action::Navigate { screen: screen.id },
             tone: Some(Tone::Neutral),
         }));
+        (source, parts)
+    }
+
+    fn lab_palette(&self, kit: Tokens, draft: &Draft, cx: &mut Context<Self>) -> Div {
+        let native = &self.dynamic_lab.native;
+        let (source, parts) = self.available_parts(draft);
         let destination = draft
             .interface
             .screen(draft.screen)
@@ -1999,10 +2021,15 @@ impl Lab {
             )
     }
 
-    fn load_lab_draft(&mut self, interface: Interface, cx: &mut Context<Self>) {
+    fn load_lab_draft(&mut self, mut interface: Interface, cx: &mut Context<Self>) {
         let lab = &mut self.dynamic_lab;
         if lab.workbench.publication.is_sending() {
             return;
+        }
+        lab.workbench.desk.new_document();
+        if let Some(project) = interface.project.take() {
+            lab.workbench.binding = project.source;
+            lab.workbench.desk.load_tools(project);
         }
         let draft = Draft::new(interface, lab.revision);
         lab.workbench.preview_view = ViewState::default();
@@ -2037,12 +2064,16 @@ impl Lab {
         {
             return;
         }
-        let Ok(payload) = draft.payload() else { return };
-        if lab.native.validate(&draft.interface).is_err() {
+        let Ok(interface) = lab.workbench.publication_interface() else {
+            return;
+        };
+        let Ok(payload) = interface.publication_payload() else {
+            return;
+        };
+        if lab.native.validate(&interface).is_err() {
             return;
         }
         let base = draft.base;
-        let interface = draft.interface.clone();
         let publication = match self.queue_lab(base, LabWrite::Publish(payload), cx) {
             Some(attempt) => Publication::Waiting {
                 submission: Submission {
@@ -2067,7 +2098,13 @@ impl Lab {
         let bench = &mut self.dynamic_lab.workbench;
         if let Some(draft) = &mut bench.draft {
             let previous = (draft.selection(), draft.preview_item());
+            let snapshot = draft.clone();
             edit(draft);
+            if draft.interface != snapshot.interface {
+                bench.desk.record(snapshot);
+                bench.preview_epoch = bench.preview_epoch.wrapping_add(1);
+                bench.samples.confirmation = None;
+            }
             if previous.0 != draft.selection() || refresh_label {
                 bench.preview_view.screen = Some(draft.screen);
             }

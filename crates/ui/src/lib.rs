@@ -5,7 +5,9 @@ mod lab;
 mod session;
 mod site;
 pub mod updates;
+mod workspace;
 pub use lab::detached::{PopupHost, PopupLaunch, PopupSource, open_popup_view};
+pub use workspace::Store as PreferenceStore;
 
 use blog::{Editor, TextField};
 use crabtime_stdb_client::{Client, DATABASE, Peer};
@@ -70,6 +72,7 @@ pub struct Navigation {
 }
 
 pub struct Options {
+    pub preferences: workspace::Store,
     pub session_name: &'static str,
     pub save_token: Option<fn(&str) -> bool>,
     /// Runs only after the database subscription confirms the caller is an admin.
@@ -88,6 +91,7 @@ pub fn open(
     connecting: impl Future<Output = Result<Client, String>> + 'static,
     options: Options,
 ) {
+    cx.set_global(options.preferences);
     blog::bind_keys(cx);
     lab::bind_keys(cx);
     lab::horizon::load_fonts(cx);
@@ -244,6 +248,7 @@ impl Render for Shell {
 }
 
 struct Journal {
+    writing: workspace::Writing,
     inspection: lab::verification::NativeFrame,
     inspection_report: Option<lab::verification::NativeReport>,
     connection: Connection,
@@ -284,6 +289,7 @@ impl Journal {
         let library_search = cx.new(|cx| TextField::search("Find a post…", cx));
         cx.observe(&library_search, |_, _, cx| cx.notify()).detach();
         Self {
+            writing: workspace::Writing::load(cx),
             inspection: Default::default(),
             inspection_report: None,
             connection,
@@ -439,6 +445,34 @@ impl Render for Journal {
         if route == Route::Studio && std::mem::take(&mut self.focus_opened_draft) {
             self.focus_draft_title(window, cx);
         }
+        if route == Route::Studio && admin && self.writing.quiet && self.editor.is_some() {
+            return div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .bg(rgb(NIGHT))
+                .text_color(rgb(TEXT))
+                .child(div().flex_none().p_2().child(button(
+                    "leave-focus",
+                    "Exit focus mode",
+                    true,
+                    cx.listener(|journal, _, _, cx| {
+                        journal.writing.quiet = false;
+                        cx.notify();
+                    }),
+                )))
+                .child(
+                    div()
+                        .id("focus-writing")
+                        .flex_1()
+                        .min_h(px(0.))
+                        .overflow_y_scroll()
+                        .px_4()
+                        .child(self.render_dashboard(window, cx)),
+                )
+                .into_any_element();
+        }
+        self.writing.quiet = false;
         let compact = window.viewport_size().width < px(700.);
         let nav = |id, text, target, current| {
             action(

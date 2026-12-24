@@ -4,6 +4,12 @@
 
 ## Editing and publishing
 
+Open a draft to use **Focus**, reading width, text size and **Article details**.
+Focus hides the library and side panels; **Exit focus mode** restores them.
+Select body text to format it in place. Width, text size and details are
+local preferences, not changes to the article. The [Workbench brief](workbench-guide.md)
+uses the same editor but has separate, local-only storage.
+
 - The body is one wrapped writing surface. **Enter** splits the paragraph at the caret; Backspace at the start joins it to the previous one. Bulleted and numbered lists and quotes continue on Enter and exit on an empty item. Code lines continue on Enter, including a blank line; choose **Text** to return to prose. Paste can contain multiple paragraphs.
 - Studio starts with no post open. Choose **New post** to open a blank editor and create a shared private draft in one click. As soon as creation is confirmed, other editors can open **Untitled draft** in **Library**; there’s no first save step. If Studio shows **Not shared yet**, your text stays in the editor and **Retry sharing** tries to create the same draft.
 - The style dropdown in **Editor tools** switches between **Paragraph** and **Heading 1–6**. The buttons beside it apply bulleted list, numbered list, quote, and code styles directly; click an active button again to return to paragraph text. **Insert** (`Ctrl+/`) opens a searchable menu; Enter inserts the first match. It fills an empty block or inserts below your selection instead of replacing your text. **New section** inserts a heading and an empty paragraph, and **Note callout** inserts a quote with a bold “Note:” prefix. At the start of an otherwise empty paragraph, type one to six `#` characters, `-`, `1.`, `>`, or three backticks followed by Space to change the block style as you write. **Blocks** moves, duplicates, or deletes the selected blocks; each action is one undo step.

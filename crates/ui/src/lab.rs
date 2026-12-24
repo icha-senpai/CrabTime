@@ -45,7 +45,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
     ]);
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Tab {
     Original,
     #[default]
@@ -98,6 +98,7 @@ pub(crate) struct DynamicLab {
     confirmed: u64,
     unconfirmed: u64,
     last_ack_ms: Option<f64>,
+    acknowledgements: VecDeque<f64>,
 }
 
 impl DynamicLab {
@@ -120,6 +121,7 @@ impl DynamicLab {
         let Some(published) = published else {
             self.revision = 0;
             self.displayed = None;
+            self.workbench.close_live_project();
             self.published_view = ViewState::default();
             self.confirmation = None;
             self.invalid = None;
@@ -206,6 +208,12 @@ impl DynamicLab {
             Ok(ms) => {
                 self.confirmed += 1;
                 self.last_ack_ms = Some(ms);
+                if ms.is_finite() && ms >= 0. {
+                    if self.acknowledgements.len() == 32 {
+                        self.acknowledgements.pop_front();
+                    }
+                    self.acknowledgements.push_back(ms);
+                }
                 self.status_tone = Some(Tone::Success);
                 "Write confirmed.".into()
             }
@@ -294,6 +302,9 @@ impl DynamicLab {
 }
 
 pub(super) struct Lab {
+    notes: Entity<TextField>,
+    saved_notes: u64,
+    command_query: Entity<TextField>,
     verification: verification::Monitor,
     connection: Connection,
     dynamic_lab: DynamicLab,
@@ -313,7 +324,11 @@ impl Render for Lab {
         if !self.verification.is_open() {
             self.begin_inspection();
         }
-        self.render_lab_shell(window, cx)
+        if self.in_workbench() {
+            self.render_workbench(window, cx).into_any_element()
+        } else {
+            self.render_lab_shell(window, cx).into_any_element()
+        }
     }
 }
 
@@ -545,10 +560,33 @@ impl Lab {
         cx: &mut Context<Self>,
     ) -> Self {
         let lab_label = cx.new(|cx| TextField::search("Enter a title or label…", cx));
+        let command_query = cx.new(|cx| {
+            TextField::search("Search…", cx).themed(crabtime_studio::Palette {
+                surface: 0x101216,
+                border: 0x343a45,
+                muted: 0x9aa4b6,
+                accent: 0xfb839d,
+                ..Default::default()
+            })
+        });
+        cx.observe(&command_query, |lab, _, cx| {
+            lab.query_changed();
+            cx.notify()
+        })
+        .detach();
+        let notes = cx.new(|cx| {
+            TextField::body(&Default::default(), cx)
+                .with_body_placeholder("Write a local project brief…")
+        });
+        cx.observe(&notes, |_, _, cx| cx.notify()).detach();
+        let saved_notes = notes.read(cx).generation();
         cx.observe(&lab_label, |_, _, cx| cx.notify()).detach();
         let shared_text = cx.new(|cx| TextField::search("Enter text…", cx));
         cx.observe(&shared_text, |_, _, cx| cx.notify()).detach();
         Self {
+            notes,
+            saved_notes,
+            command_query,
             verification: verification::Monitor::default(),
             horizon: cx.new(|_| horizon::Portal::new(horizon::Operation::default())),
             sandbox: cx.new(|cx| sandbox::Sandbox::new(connection.clone(), diagnostics_folder, cx)),
@@ -563,7 +601,9 @@ impl Lab {
     }
 
     pub fn can_restart(&self, app: &App) -> bool {
-        self.sandbox.read(app).can_restart(app)
+        self.notes.read(app).generation() == self.saved_notes
+            && !self.notes.read(app).input_busy()
+            && self.sandbox.read(app).can_restart(app)
             && self.dynamic_lab.pending.is_none()
             && self.dynamic_lab.shared.can_restart()
             && self.dynamic_lab.workbench.can_restart(
@@ -847,6 +887,29 @@ impl Lab {
                             .items_center()
                             .flex_wrap()
                             .gap_2()
+                            .child(kit.control(
+                                "open-workbench",
+                                "Workbench",
+                                Tone::Accent,
+                                false,
+                                true,
+                                cx.listener(|lab, _, window, cx| lab.enter_workbench(window, cx)),
+                            ))
+                            .when(
+                                display.is_some_and(|(_, layout)| layout.project.is_some()),
+                                |el| {
+                                    el.child(kit.control(
+                                        "open-live-app",
+                                        "Open application",
+                                        Tone::Accent,
+                                        false,
+                                        true,
+                                        cx.listener(|lab, _, window, cx| {
+                                            lab.open_live_project(window, cx)
+                                        }),
+                                    ))
+                                },
+                            )
                             .child(kit.caption("PUBLISHED"))
                             .child(kit.badge(role, Tone::Neutral))
                             .when_some(display, |el, (shown, _)| {

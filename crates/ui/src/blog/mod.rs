@@ -849,8 +849,16 @@ impl Journal {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        self.inspection
-            .begin("Studio", window, &[Region::Library, Region::NewPost]);
+        let quiet = self.writing.quiet;
+        self.inspection.begin(
+            "Studio",
+            window,
+            if quiet {
+                &[]
+            } else {
+                &[Region::Library, Region::NewPost]
+            },
+        );
         let switching = self
             .editor
             .as_ref()
@@ -859,83 +867,141 @@ impl Journal {
             .flex()
             .flex_col()
             .gap_4()
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .child(
-                        div().child(label("// CONTROL ROOM")).child(
+            .when(!quiet, |root| {
+                root.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(
                             div()
-                                .text_3xl()
+                                .text_xl()
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .child("Writing studio."),
-                        ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .gap_2()
-                            .child(button(
-                                "studio-verify",
-                                "Verify",
-                                true,
-                                cx.listener(|journal, _, _, cx| {
-                                    let mut report = journal.inspection.snapshot();
-                                    if let Some(editor) = &journal.editor {
-                                        let form = editor.form(cx);
-                                        let roundtrip = form
-                                            .document
-                                            .encode()
-                                            .and_then(|wire| Document::decode(&wire))
-                                            .and_then(|decoded| {
-                                                (decoded == *form.document)
-                                                    .then_some(())
-                                                    .ok_or("Document changed during serialization")
-                                            });
-                                        report.check("Document round-trip", roundtrip);
-                                        report.check("Publishable content", form.content_check());
-                                        if let Some((_, reviewed)) = &editor.preview {
-                                            report.check(
-                                                "Matches reviewed preview",
-                                                (reviewed == &form)
-                                                    .then_some(())
-                                                    .ok_or("Preview is stale"),
-                                            );
+                                .child("Studio"),
+                        )
+                        .when(self.editor.is_some(), |el| {
+                            el.child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .gap_1()
+                                    .child(button(
+                                        "studio-quiet",
+                                        "Focus",
+                                        true,
+                                        cx.listener(|journal, _, _, cx| {
+                                            journal.writing.quiet = true;
+                                            cx.notify();
+                                        }),
+                                    ))
+                                    .child(button(
+                                        "studio-width",
+                                        if self.writing.narrow {
+                                            "Wide page"
+                                        } else {
+                                            "Reading width"
+                                        },
+                                        true,
+                                        cx.listener(|journal, _, _, cx| {
+                                            journal.writing.narrow = !journal.writing.narrow;
+                                            journal.save_writing_settings(cx);
+                                        }),
+                                    ))
+                                    .child(button(
+                                        "studio-font",
+                                        if self.writing.large {
+                                            "Normal text"
+                                        } else {
+                                            "Large text"
+                                        },
+                                        true,
+                                        cx.listener(|journal, _, _, cx| {
+                                            journal.writing.large = !journal.writing.large;
+                                            journal.save_writing_settings(cx);
+                                        }),
+                                    ))
+                                    .child(button(
+                                        "studio-details",
+                                        if self.writing.properties {
+                                            "Hide details"
+                                        } else {
+                                            "Article details"
+                                        },
+                                        true,
+                                        cx.listener(|journal, _, _, cx| {
+                                            journal.writing.properties =
+                                                !journal.writing.properties;
+                                            journal.save_writing_settings(cx);
+                                        }),
+                                    )),
+                            )
+                        })
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .gap_2()
+                                .child(button(
+                                    "studio-verify",
+                                    "Verify",
+                                    true,
+                                    cx.listener(|journal, _, _, cx| {
+                                        let mut report = journal.inspection.snapshot();
+                                        if let Some(editor) = &journal.editor {
+                                            let form = editor.form(cx);
+                                            let roundtrip = form
+                                                .document
+                                                .encode()
+                                                .and_then(|wire| Document::decode(&wire))
+                                                .and_then(|decoded| {
+                                                    (decoded == *form.document).then_some(()).ok_or(
+                                                        "Document changed during serialization",
+                                                    )
+                                                });
+                                            report.check("Document round-trip", roundtrip);
+                                            report
+                                                .check("Publishable content", form.content_check());
+                                            if let Some((_, reviewed)) = &editor.preview {
+                                                report.check(
+                                                    "Matches reviewed preview",
+                                                    (reviewed == &form)
+                                                        .then_some(())
+                                                        .ok_or("Preview is stale"),
+                                                );
+                                            }
                                         }
-                                    }
-                                    journal.inspection_report = Some(report);
-                                    cx.notify();
-                                }),
-                            ))
-                            .child(self.inspection.control(
-                                Region::Library,
-                                Some(true),
-                                button(
-                                    "open-library",
-                                    "Library ↗",
-                                    true,
-                                    cx.listener(|board, _, _, cx| {
-                                        board.navigate(Route::StudioLibrary, cx)
+                                        journal.inspection_report = Some(report);
+                                        cx.notify();
                                     }),
-                                ),
-                            ))
-                            .child(self.inspection.control(
-                                Region::NewPost,
-                                Some(switching),
-                                action(
-                                    "new-post",
-                                    "+ New post",
-                                    true,
-                                    switching,
-                                    cx.listener(Self::new_blog_draft),
-                                ),
-                            )),
-                    ),
-            );
+                                ))
+                                .child(self.inspection.control(
+                                    Region::Library,
+                                    Some(true),
+                                    button(
+                                        "open-library",
+                                        "Library ↗",
+                                        true,
+                                        cx.listener(|board, _, _, cx| {
+                                            board.navigate(Route::StudioLibrary, cx)
+                                        }),
+                                    ),
+                                ))
+                                .child(self.inspection.control(
+                                    Region::NewPost,
+                                    Some(switching),
+                                    action(
+                                        "new-post",
+                                        "+ New post",
+                                        true,
+                                        switching,
+                                        cx.listener(Self::new_blog_draft),
+                                    ),
+                                )),
+                        ),
+                )
+            });
         let Some(editor) = &self.editor else {
             return root.child(
                 panel()
@@ -1013,6 +1079,7 @@ impl Journal {
             "New draft"
         };
         let words = body.summary().words;
+        let show_tools = !quiet || editor.ribbon.is_some();
         let previewing = editor.preview.is_some();
         self.inspection.expect(&[Region::Save, Region::Preview]);
         self.inspection.expect(if previewing {
@@ -1030,7 +1097,64 @@ impl Journal {
                 .then_some(())
                 .ok_or("Disconnected, stale revision or outstanding save"),
         );
-        let headings = (editor.outline && !previewing).then(|| body.headings().collect());
+        let headings = (editor.outline && !previewing && !quiet).then(|| body.headings().collect());
+        let props = self.writing.properties && !quiet;
+        let properties = props.then(|| {
+            let images: Vec<_> = form
+                .document
+                .blocks
+                .iter()
+                .enumerate()
+                .filter_map(|(index, block)| block.image.as_ref().map(|image| (index, image)))
+                .collect();
+            panel()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .min_w(px(0.))
+                .child(label("ARTICLE"))
+                .child(status.to_owned())
+                .child(label("REVISION"))
+                .child(format!(
+                    "Draft {}  /  Public {}",
+                    editor.revision,
+                    selected.map_or(0, |row| row.published_revision)
+                ))
+                .child(label("EDITOR SESSION"))
+                .child(if self.editor_name.is_empty() {
+                    "Unnamed editor".to_string()
+                } else {
+                    self.editor_name.clone()
+                })
+                .child(label("MEDIA"))
+                .child(format!("{} embedded images", images.len()))
+                .children(images.into_iter().map(|(i, image)| {
+                    div().text_sm().text_color(rgb(MUTED)).child(format!(
+                        "Block {}  /  {}%  /  {}",
+                        i + 1,
+                        image.width_percent,
+                        image.alt
+                    ))
+                }))
+                .when(!previewing, |el| {
+                    el.child(button(
+                        "media-add",
+                        "Choose image",
+                        true,
+                        cx.listener(|j, _, w, cx| j.choose_picture(w, cx)),
+                    ))
+                })
+        });
+        let reading_width = if self.writing.narrow || quiet {
+            760.
+        } else {
+            1120.
+        };
+        let article = || {
+            crate::after_dark::article_type().when(self.writing.large, |el| {
+                el.text_size(px(22.)).line_height(px(34.))
+            })
+        };
         let publishable = form.content_check().is_ok();
         let inspector = editor.inspector.as_ref().map(|inspector| {
             let (input, name, link) = match inspector {
@@ -1166,14 +1290,11 @@ impl Journal {
             .when(!previewing, |el| el
                 .child(self.inspection.region(Region::Title, div().child(label("POST TITLE"))
                     .child(div().mt_1().text_2xl().font_weight(FontWeight::SEMIBOLD).child(editor.title.clone()))))
-                .child(self.inspection.region(Region::Toolbar, Self::render_editor_tools(editor, window, cx)))
+                .when(show_tools,|el|el.child(self.inspection.region(Region::Toolbar, Self::render_editor_tools(editor, window, cx))))
                 .when_some(editor.picture_issue, |el, issue| el.child(div().text_sm().text_color(rgb(PEACH)).child(issue)))
                 .when_some(inspector, |el, inspector| el.child(inspector))
                 .when_some(self.render_find(editor, cx), |el, find| el.child(find))
-                .when_some(headings, |el, headings| el.child(Self::render_outline(headings, cx)))
-                .child(self.inspection.region(Region::Body, crate::after_dark::article_type().child(editor.body.clone())))
-                .child(div().text_sm().text_color(rgb(MUTED))
-                    .child("Ctrl+B / I / U format text · Ctrl+F finds text · Ctrl+S saves a private draft")))
+                .child(self.inspection.region(Region::Body, article().child(editor.body.clone()))))
             .when_some(editor.preview.clone(), |el, (preview, _)| el.child(
                 div().flex().flex_col().gap_3()
                     .child(label("READER PREVIEW  /  NOT PUBLIC"))
@@ -1184,7 +1305,7 @@ impl Journal {
                     } else {
                         "Add a title and some content before publishing."
                     })
-                    .child(self.inspection.region(Region::Reader, crate::after_dark::article_type().child(preview)))))
+                    .child(self.inspection.region(Region::Reader, article().child(preview)))))
             .child(div().text_xs().text_color(rgb(MUTED)).child(format!(
                 "{words} {}  /  {} {}  /  {} min read",
                 if words == 1 { "word" } else { "words" },
@@ -1196,7 +1317,47 @@ impl Journal {
             .when(!editor.notice.is_empty(), |el| {
                 el.child(div().text_sm().text_color(rgb(MINT)).child(editor.notice.clone()))
             });
-        root.child(editor_panel)
+        let wide = window.viewport_size().width >= px(1060.);
+        root.child(
+            div()
+                .w_full()
+                .flex()
+                .items_start()
+                .gap_3()
+                .when(!wide, |el| el.flex_col())
+                .when_some(headings, |el, items| {
+                    el.child(
+                        div()
+                            .when(wide, |v| v.w(px(185.)).flex_none())
+                            .when(!wide, |v| v.w_full())
+                            .child(Self::render_outline(items, cx)),
+                    )
+                })
+                .child(
+                    div()
+                        .w_full()
+                        .min_w(px(0.))
+                        .max_w(px(reading_width))
+                        .mx_auto()
+                        .when(wide, |e| e.flex_1())
+                        .child(editor_panel),
+                )
+                .when_some(properties, |el, panel| {
+                    el.child(
+                        div()
+                            .when(wide, |v| v.w(px(215.)).flex_none())
+                            .when(!wide, |v| v.w_full())
+                            .child(panel),
+                    )
+                }),
+        )
+    }
+
+    fn save_writing_settings(&mut self, cx: &mut Context<Self>) {
+        if !crate::workspace::save(cx, "writing-v1", &self.writing) {
+            self.notice = "Writing preferences could not be saved.".into();
+        }
+        cx.notify();
     }
 }
 

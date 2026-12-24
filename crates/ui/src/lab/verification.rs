@@ -33,6 +33,8 @@ impl From<bool> for Status {
 
 #[derive(Clone, Serialize)]
 struct Check {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    location: Option<(u16, Option<u16>)>,
     rule: &'static str,
     status: Status,
     evidence: String,
@@ -174,6 +176,48 @@ impl Lab {
 }
 
 impl Monitor {
+    pub(super) fn results(
+        &self,
+    ) -> impl Iterator<
+        Item = (
+            &'static str,
+            &'static str,
+            &str,
+            Option<super::render::EditSelection>,
+        ),
+    > {
+        self.report.iter().flat_map(|r| &r.checks).map(|c| {
+            (
+                match c.status {
+                    Status::Failed => "Failed",
+                    Status::Verified => "Verified",
+                    Status::Unverified => "Unverified",
+                },
+                c.rule,
+                c.evidence.as_str(),
+                c.location
+                    .map(|(screen, node)| super::render::EditSelection {
+                        screen,
+                        node,
+                        section: node.and_then(|id| {
+                            self.report
+                                .as_ref()?
+                                .graph
+                                .get(&screen)?
+                                .nodes
+                                .iter()
+                                .find(|n| n.id == id)
+                                .map(|n| n.section)
+                        }),
+                    }),
+            )
+        })
+    }
+
+    pub(super) fn export(&self) -> Option<String> {
+        serde_json::to_string_pretty(self.report.as_ref()?).ok()
+    }
+
     pub fn inspect_detached(
         &mut self,
         data: &super::LayoutData<'_>,
@@ -253,7 +297,12 @@ impl Monitor {
         }
         target.attempts += 1;
         target.writes += usize::from(submitted);
-        if let Intent::Activate { node, action, .. } = intent
+        if let Intent::Activate {
+            screen,
+            node,
+            action,
+            ..
+        } = intent
             && before.simulate
             && let Some(old) = before.counter
             && matches!(action, Action::Increment | Action::Reset)
@@ -264,6 +313,7 @@ impl Monitor {
                 old.saturating_add(1)
             };
             let check = Check {
+                location: Some((screen, Some(node))),
                 rule: "Sample counter transition",
                 status: Status::from(after.counter == Some(expected)),
                 evidence: format!(
@@ -298,6 +348,7 @@ impl Report {
         let mut checks = graph.checks.clone();
         let definition = app.encode().and_then(|body| Interface::decode(&body));
         checks.push(Check {
+            location: None,
             rule: "Layout contract",
             status: Status::from(definition.as_ref() == Ok(app.as_ref())),
             evidence: match definition {
@@ -312,6 +363,7 @@ impl Report {
             checks.extend(plan.checks.iter().cloned());
             if !inspection.mounted.contains(id) {
                 checks.push(Check {
+                    location: Some((*id, None)),
                     rule: "Paint coverage",
                     status: Status::Unverified,
                     evidence: format!(
@@ -346,6 +398,7 @@ impl Report {
                             mode.simulate && matches!(action, Action::Increment | Action::Reset);
                         if !permitted || must_enable {
                             checks.push(Check {
+                                location: Some((*id, Some(node.id))),
                                 rule: if must_enable {
                                     "Sample control"
                                 } else {
@@ -372,6 +425,7 @@ impl Report {
                                     .find(|p| p.screen == *id && p.node == *provider)
                                     .and_then(|p| p.state.filter);
                                 checks.push(Check {
+                                    location: Some((*id, Some(node.id))),
                                     rule: "Filter agreement",
                                     status: other.map_or(Status::Unverified, |value| {
                                         Status::from(value == filter)
@@ -399,6 +453,7 @@ impl Report {
                     (Status::Verified, "nonempty paint inside clip")
                 };
                 checks.push(Check {
+                    location: Some((*id, Some(node.id))),
                     rule: "Paint bounds",
                     status,
                     evidence: format!("Screen {id} · #{} {} · {result}", node.id, node.kind),
@@ -408,6 +463,7 @@ impl Report {
         // Only the parent owns the dispatch counter and the simulation.
         if detached_viewport.is_none() && !matches!(mode.surface, Surface::Live(_)) {
             checks.push(Check {
+                location: None,
                 rule: "Preview dispatch",
                 status: if target.attempts == 0 {
                     Status::Unverified
@@ -427,6 +483,7 @@ impl Report {
                     .any(|n| matches!(n.action, Some(Action::Increment | Action::Reset)))
             {
                 checks.push(target.counter.clone().unwrap_or(Check {
+                    location: None,
                     rule: "Sample counter transition",
                     status: Status::Unverified,
                     evidence: "Activate a sample counter button before verification".into(),

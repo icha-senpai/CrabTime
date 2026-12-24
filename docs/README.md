@@ -11,6 +11,7 @@ to publish a module, change the shared Journal or activate a release.
 | I want to… | Start here | Scope |
 | --- | --- | --- |
 | Write, collaborate, preview or publish an article | [Journal and Studio](blog.md) | Draft privacy, editor credentials, conflicts, article publishing and upgrades |
+| Arrange tools, edit a canvas or publish an application | [Workbench guide](workbench-guide.md) | Activity shell, commands, project slots, publication boundaries and phase coverage |
 | Trace a route, subscription or pending write | [App architecture](app-architecture.md) | Shell, session, feature ownership, detached views and recovery |
 | Build a target or extend a feature | [Build and extend](build-and-extend.md) · [Compatibility](compatibility.md) | Source map, target matrix, bindings and SDK constraints |
 | Try the original server-driven counter | [Dynamic UI Lab](dynamic-lab.md) | V1 example, isolated Lab admin and revision rollback |

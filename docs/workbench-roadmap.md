@@ -5,6 +5,10 @@ the [Workbench design](workbench-design.md) in dependency order. The phases
 are integration milestones, not cuts to the agreed scope. No phase requires
 discarding the working Lab or replacing Rust, GPUI or SpaceTimeDB.
 
+See the [implementation status](workbench-guide.md#phase-coverage) for the
+current integration and outstanding acceptance work. Keep the exit criteria
+below as the release standard.
+
 ## Starting points and ownership
 
 | Start here | Preserve | Extend toward |

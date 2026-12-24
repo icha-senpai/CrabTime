@@ -2,7 +2,10 @@
 //! validate the same description before using it.
 mod kit;
 pub use kit::*;
+pub mod dock;
+pub mod project;
 pub mod shared;
+pub mod skin;
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -16,9 +19,11 @@ const MAX_SECTIONS: usize = 6;
 const MAX_NODES: usize = 64;
 const MAX_LABEL_CHARS: usize = 160;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Interface {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<project::Application>,
     pub version: u16,
     pub home: u16,
     #[serde(default, skip_serializing_if = "Theme::is_default")]
@@ -319,6 +324,12 @@ impl Interface {
         has_source: impl Fn(u16) -> bool,
         has_action: impl Fn(u16, u16) -> bool,
     ) -> Result<(), &'static str> {
+        if let Some(app) = &self.project
+            && let DataSet::Native(id) = app.source
+            && !has_source(id)
+        {
+            return Err("The application data source is not installed");
+        }
         for node in self
             .screens
             .iter()
@@ -341,6 +352,9 @@ impl Interface {
     }
 
     fn validate(&self) -> Result<(), &'static str> {
+        if let Some(app) = &self.project {
+            app.validate(self)?;
+        }
         if !matches!(self.version, SCHEMA_VERSION | KIT_VERSION) {
             return Err("Unsupported interface version");
         }
@@ -451,6 +465,7 @@ pub fn example(alternate: bool) -> String {
         controls.reverse();
     }
     serde_json::to_string(&Interface {
+        project: None,
         version: SCHEMA_VERSION,
         home: 1,
         theme: Theme::default(),

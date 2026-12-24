@@ -27,6 +27,7 @@ In a separate six-browser test on a draft of the same size, switching from full-
 
 **Working today:**
 
+- **CrabTime Workbench.** Open **Lab → Workspace → Workbench** to design with docked tools, inspect bindings, verify a draft or publish an application with its own panels, conditions and skin. [Walkthrough and implementation status](docs/workbench-guide.md).
 - **Live layouts.** Compose multiple screens, try navigation and real popups or windows without committing preview writes, then publish to open clients. Restoring an earlier layout doesn’t roll back business records. Start with the [V2 workbench](docs/ui-workbench.md) or the [V1 counter example](docs/dynamic-lab.md).
 - **Horizon OS.** Explore two [Penpot-derived GPUI pages](docs/horizon-os.md) with shared navigation and responsive layouts. Home signup is local; Operations business controls are visual examples.
 - **Native schema in the browser.** Define a SpaceTimeDB table, review the generated Rust, and apply the module update without leaving the browser. The open Builder discovers the new data source and its **Use one unit** action. We verified that widening a field from `u32` to `u64` preserved the existing row and published layout, and that the same browser session could use a quantity above `u32::MAX` afterward.

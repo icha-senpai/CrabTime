@@ -171,6 +171,23 @@ pub fn start() {
             cx,
             Client::connect(token),
             crabtime_ui::Options {
+                preferences: crabtime_ui::PreferenceStore {
+                    read: |key| {
+                        storage()?
+                            .get_item(&format!("crabtime:workspace:{HOST}/{DATABASE}:{key}"))
+                            .ok()
+                            .flatten()
+                    },
+                    write: |key, value| {
+                        storage().is_some_and(|s| {
+                            s.set_item(
+                                &format!("crabtime:workspace:{HOST}/{DATABASE}:{key}"),
+                                value,
+                            )
+                            .is_ok()
+                        })
+                    },
+                },
                 session_name: "Browser session",
                 save_token: Some(save_token),
                 admin_ready: None,

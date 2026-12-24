@@ -9,6 +9,7 @@ use super::{
         ViewState,
     },
 };
+use crate::workspace::Pane;
 use crabtime_domain::lab::{DataSet, Interface, OpenAs, Theme, Tone};
 use gpui::{
     App, Bounds, Context, ScrollHandle, Task, TitlebarOptions, Window, WindowBounds, WindowOptions,
@@ -39,6 +40,8 @@ impl PopupLaunch {
 pub struct PopupSource {
     read: Rc<dyn Fn() -> Option<Scene>>,
     send: Rc<dyn Fn(Intent)>,
+    tool: Option<Rc<dyn Fn(ToolRequest)>>,
+    forward: Option<Rc<dyn Fn(String)>>,
 }
 
 impl PopupSource {
@@ -47,6 +50,20 @@ impl PopupSource {
     }
 
     pub fn send_wire(&self, message: &str) {
+        if let Some(forward) = &self.forward {
+            if message.len() <= 2048 {
+                forward(message.to_string());
+            }
+            return;
+        }
+        if let Some(tool) = &self.tool {
+            if message.len() <= 256
+                && let Ok(request) = serde_json::from_str(message)
+            {
+                tool(request);
+            }
+            return;
+        }
         if message.len() <= 2048
             && let Ok(intent) = serde_json::from_str(message)
         {
@@ -58,8 +75,16 @@ impl PopupSource {
         read: impl Fn() -> Option<String> + 'static,
         send: impl Fn(String) + 'static,
     ) -> Self {
+        let send = Rc::new(send);
+        let tool_send = send.clone();
         Self {
+            forward: Some(send.clone()),
             read: Rc::new(move || serde_json::from_str(&read()?).ok()),
+            tool: Some(Rc::new(move |request| {
+                if let Ok(message) = serde_json::to_string(&request) {
+                    tool_send(message)
+                }
+            })),
             send: Rc::new(move |intent| {
                 if let Ok(message) = serde_json::to_string(&intent) {
                     send(message);
@@ -71,6 +96,7 @@ impl PopupSource {
 
 #[derive(PartialEq, Serialize, Deserialize)]
 struct Scene {
+    tool: Option<ToolSnapshot>,
     shared_revision: Option<u64>,
     native_ready: bool,
     interface: Interface,
@@ -78,6 +104,23 @@ struct Scene {
     native: NativeProjection,
     mode: LayoutMode,
     issue: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub(super) struct ToolSnapshot {
+    pub pane: Pane,
+    pub generation: u64,
+    pub rows: Vec<String>,
+    pub selection: (u16, Option<u16>, Option<u16>),
+    pub source: DataSet,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+pub(super) struct ToolRequest {
+    pub generation: u64,
+    pub index: usize,
+    pub selection: (u16, Option<u16>, Option<u16>),
+    pub source: DataSet,
 }
 
 impl Scene {
@@ -92,6 +135,70 @@ impl Scene {
 }
 
 impl Lab {
+    /// Tools receive display rows, never the SDK or live records. Resolve
+    /// requests against the owner, not an arbitrary serialized host command.
+    pub(super) fn open_tool_window(&self, pane: Pane, cx: &mut Context<Self>) {
+        let entity = cx.entity().downgrade();
+        let app = cx.to_async();
+        let session = self.tool_session();
+        let read = Rc::new(move || {
+            let entity = entity.upgrade()?;
+            app.update(|cx| {
+                let lab = entity.read(cx);
+                if lab.tool_session() != session {
+                    return None;
+                }
+                let tool = lab.tool_snapshot(pane)?;
+                let mut mode = lab.layout_data(Surface::Draft)?.mode;
+                mode.confirmation = None;
+                mode.counter = None;
+                Some(Scene {
+                    tool: Some(tool),
+                    interface: crabtime_domain::lab::blank_workspace(),
+                    projection: Default::default(),
+                    native: Default::default(),
+                    mode,
+                    shared_revision: None,
+                    native_ready: false,
+                    issue: None,
+                })
+            })
+        });
+        let entity = cx.entity().downgrade();
+        let app = cx.to_async();
+        let tool = Rc::new(move |request: ToolRequest| {
+            let entity = entity.clone();
+            app.spawn(async move |cx| {
+                let _ = entity.update(cx, |lab, cx| {
+                    if lab.tool_session() == session {
+                        lab.tool_select(pane, request, cx);
+                    }
+                });
+            })
+            .detach();
+        });
+        let opening = open_in_host(
+            cx,
+            PopupSource {
+                read,
+                send: Rc::new(|_| {}),
+                tool: Some(tool),
+                forward: None,
+            },
+            PopupLaunch {
+                target: 0,
+                selection: vec![],
+            },
+            self.popup,
+        );
+        cx.spawn(async move |weak, cx| {
+            if let Err(reason) = opening.await {
+                let _ = weak.update(cx, |lab, cx| lab.tool_issue(reason, cx));
+            }
+        })
+        .detach();
+    }
+
     pub(super) fn open_layout_window(
         &self,
         surface: Surface,
@@ -117,6 +224,7 @@ impl Lab {
                 }
                 let data = lab.layout_data(surface)?;
                 Some(Scene {
+                    tool: None,
                     shared_revision: if surface == Surface::Shared {
                         lab.dynamic_lab.shared.revision()
                     } else {
@@ -157,7 +265,17 @@ impl Lab {
             .detach();
         });
 
-        let opening = open_in_host(cx, PopupSource { read, send }, launch, host);
+        let opening = open_in_host(
+            cx,
+            PopupSource {
+                read,
+                send,
+                tool: None,
+                forward: None,
+            },
+            launch,
+            host,
+        );
         cx.spawn(async move |lab, cx| {
             if let Err(issue) = opening.await {
                 let _ = lab.update(cx, |lab, cx| {
@@ -393,6 +511,51 @@ impl Render for Detached {
             .key_context("CrabTimeLab")
             .on_action(|_: &NextControl, window, cx| window.focus_next(cx))
             .on_action(|_: &PreviousControl, window, cx| window.focus_prev(cx));
+        if let Some(tool) = self.scene.as_ref().and_then(|scene| scene.tool.as_ref()) {
+            let generation = tool.generation;
+            let selection = tool.selection;
+            let source = tool.source;
+            let pane = tool.pane;
+            return root
+                .child(
+                    kit.toolbar()
+                        .p_3()
+                        .child(kit.heading(pane.title()))
+                        .child(kit.caption("Linked view · close this window to return")),
+                )
+                .child(
+                    div()
+                        .id("detached-tool")
+                        .flex_1()
+                        .min_h(px(0.))
+                        .overflow_y_scroll()
+                        .child(div().flex().flex_col().gap_1().p_3().children(
+                            tool.rows.iter().enumerate().map(|(index, label)| {
+                                if matches!(pane, Pane::Activity | Pane::Inspector)
+                                    || pane == Pane::Library && matches!(source, DataSet::Native(_))
+                                {
+                                    return kit.secondary(label.clone()).into_any_element();
+                                }
+                                kit.tab(
+                                    format!("tool-{index}"),
+                                    label.clone(),
+                                    false,
+                                    cx.listener(move |view, _, _, _| {
+                                        if let Some(send) = &view.source.tool {
+                                            send(ToolRequest {
+                                                generation,
+                                                index,
+                                                selection,
+                                                source,
+                                            });
+                                        }
+                                    }),
+                                )
+                                .into_any_element()
+                            }),
+                        )),
+                );
+        }
         if self.scene.is_some() {
             root = root.child(div().flex_none().p_1().child(kit.tab(
                 "detached-verify",

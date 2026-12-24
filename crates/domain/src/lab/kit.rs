@@ -87,6 +87,14 @@ pub enum Metric {
 }
 
 impl Metric {
+    pub fn source(self) -> DataSet {
+        match self {
+            Self::OpenIncidents | Self::AssignedIncidents => DataSet::Incidents,
+            Self::PendingRequests | Self::ApprovedRequests | Self::StockRemaining => {
+                DataSet::Inventory
+            }
+        }
+    }
     pub const ALL: [Self; 5] = [
         Self::OpenIncidents,
         Self::AssignedIncidents,
@@ -275,6 +283,7 @@ pub const DASHBOARD: u16 = 103;
 
 pub fn blank_workspace() -> Interface {
     Interface {
+        project: None,
         version: KIT_VERSION,
         chrome: Default::default(),
         home: TRIAGE,
@@ -323,6 +332,7 @@ pub fn workspace_example() -> Interface {
             .collect(),
     };
     Interface {
+        project: None,
         version: KIT_VERSION,
         chrome: Default::default(),
         home: TRIAGE,
@@ -409,6 +419,7 @@ pub fn presentation_example() -> Interface {
         })
         .collect();
     Interface {
+        project: None,
         version: KIT_VERSION,
         home: 1,
         theme: Theme::Operations,

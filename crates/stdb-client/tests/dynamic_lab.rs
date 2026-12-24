@@ -330,6 +330,11 @@ fn dynamic_lab_revision_and_permissions() {
 #[test]
 #[ignore = "requires a fresh local crabtime-workbench-test database and admin/operator tokens"]
 fn workbench_coordinates_roles_conflicts_and_rollback() {
+    use crabtime_domain::lab::{
+        DataSet,
+        dock::{Dock, Pane, Place},
+        project::{Application, Rule, Tools},
+    };
     assert_eq!(DATABASE, "crabtime-workbench-test");
     assert!(HOST.starts_with("http://127.0.0.1:"));
     let privileged = |key| wait(Client::connect(Some(std::env::var(key).expect(key)))).unwrap();
@@ -340,7 +345,6 @@ fn workbench_coordinates_roles_conflicts_and_rollback() {
     assert!(workflow(&operator, |rows| rows.stock.is_none()).can_operate);
 
     let mut layout = workspace_example();
-    let sample = layout.encode().unwrap();
     let action_node = |action| {
         layout
             .screens
@@ -353,6 +357,39 @@ fn workbench_coordinates_roles_conflicts_and_rollback() {
     };
     let assign = action_node(Action::AssignIncident);
     let approve = action_node(Action::ApproveRequest);
+    let mut dock = Dock::default();
+    assert!(dock.place(Pane::Activity, Place::Split(Pane::Editor, true)));
+    let project = Application {
+        version: 1,
+        dock,
+        source: DataSet::Incidents,
+        tools: Tools {
+            navigator: true,
+            commands: true,
+            inspector: true,
+            table: true,
+            large: true,
+            skin: Some(include_str!("../../../assets/horizon.skin.json").into()),
+            rules: [(assign, Rule::HasSelection)].into(),
+            ..Default::default()
+        },
+    };
+    layout.project = Some(project.clone());
+    let sample = layout.publication_payload().unwrap();
+    let mut broken = layout.clone();
+    broken
+        .project
+        .as_mut()
+        .unwrap()
+        .dock
+        .hidden
+        .push(Pane::Editor);
+    write(
+        &admin,
+        0,
+        LabWrite::Publish(serde_json::to_string(&broken).unwrap()),
+        Some("invalid panel arrangement"),
+    );
     write(
         &operator,
         0,
@@ -394,11 +431,13 @@ fn workbench_coordinates_roles_conflicts_and_rollback() {
     let triage = layout.screen_mut(TRIAGE).unwrap();
     triage.title = "Queue, revised".into();
     triage.sections.swap(2, 3);
+    layout.project = None;
     write(&admin, 1, LabWrite::Publish(layout.encode().unwrap()), None);
     assert_eq!(snapshot(&reader, 2, Some(0), false), Some(layout));
     write(&operator, 1, record(assign, 2), Some("revision changed"));
     write(&admin, 2, LabWrite::Rollback(1), None);
     let restored = snapshot(&reader, 3, Some(0), false).unwrap();
+    assert_eq!(restored.project, Some(project));
     assert_eq!(restored.screen(TRIAGE).unwrap().title, original_title);
     let refreshed = wait(Client::connect(None)).unwrap();
     let rows = workflow(&refreshed, |rows| rows.stock == Some(2));

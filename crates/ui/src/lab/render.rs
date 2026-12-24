@@ -1,5 +1,6 @@
 use super::kit::Tokens;
 use super::verification::RenderState;
+use crabtime_domain::lab::project::{Rule, Tools};
 use crabtime_domain::lab::{
     Action, Binding, Component, DataSet, Interface, Layout, Metric, Node, OpenAs, Theme, Tone,
 };
@@ -164,11 +165,11 @@ pub(super) struct Projection {
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Record {
-    id: u16,
-    revision: u64,
-    title: String,
-    detail: String,
-    done: bool,
+    pub id: u16,
+    pub revision: u64,
+    pub title: String,
+    pub detail: String,
+    pub done: bool,
     urgent: bool,
     meta: String,
     status: Option<String>,
@@ -511,7 +512,10 @@ impl EditSelection {
     }
 }
 
+type Decorate<'a> = dyn Fn(EditSelection, AnyElement) -> AnyElement + 'a;
 pub(super) struct Renderer<'a> {
+    pub project: Option<(&'a Tools, DataSet)>,
+    decoration: Option<&'a Decorate<'a>>,
     inspection: Option<super::verification::Frame>,
     pub surface: Surface,
     pub intents: Intents,
@@ -550,9 +554,18 @@ pub(super) struct LayoutData<'a> {
 impl LayoutData<'_> {
     pub fn renderer<'a>(&'a self, view: &'a ViewState, intents: Intents) -> Renderer<'a> {
         Renderer {
+            project: self
+                .interface
+                .project
+                .as_ref()
+                .map(|p| (&p.tools, p.source)),
+            decoration: None,
             inspection: None,
             surface: self.mode.surface,
-            skin: self.mode.skin,
+            skin: self.mode.skin.or_else(|| {
+                let body = self.interface.project.as_ref()?.tools.skin.as_deref()?;
+                Some(super::appearance::Skin::decode(body).ok()?.tokens)
+            }),
             theme: self.interface.theme,
             condition: self.mode.condition,
             can_operate: self.mode.can_operate,
@@ -568,13 +581,31 @@ impl LayoutData<'_> {
     }
 }
 
-impl Renderer<'_> {
+impl<'a> Renderer<'a> {
+    pub fn rule_result(&self, screen: u16, source: DataSet, rule: Rule) -> (bool, usize, usize) {
+        let rows = self.rows(source);
+        let open = rows.iter().filter(|row| !row.done).count();
+        let selected = self
+            .view
+            .selected(screen)
+            .into_iter()
+            .any(|(s, id)| s == source && rows.iter().any(|row| row.id == id));
+        (
+            self.condition == Condition::Normal && rule.matches(rows.len(), open, selected),
+            open,
+            rows.len(),
+        )
+    }
+    pub fn design(mut self, decorate: &'a Decorate<'a>) -> Self {
+        self.decoration = Some(decorate);
+        self
+    }
     pub fn inspect(mut self, frame: &super::verification::Frame) -> Self {
         self.inspection = Some(frame.clone());
         self
     }
 
-    fn rows(&self, source: DataSet) -> &[Record] {
+    pub fn rows(&self, source: DataSet) -> &[Record] {
         match source {
             DataSet::Native(_) if self.simulate => &[],
             DataSet::Native(id) => self.native.records.get(&id).map_or(&[], Vec::as_slice),
@@ -669,6 +700,9 @@ impl Renderer<'_> {
     ) -> Div {
         let tokens = self.skin.unwrap_or_else(|| self.theme.into());
         let mut canvas = tokens.canvas();
+        if self.project.is_some_and(|(tools, _)| tools.large) {
+            canvas = canvas.text_size(px(19.)).line_height(px(28.));
+        }
         let Some(screen) = interface.screen(screen) else {
             return canvas.child(tokens.notice("No screen selected.", Tone::Neutral));
         };
@@ -751,7 +785,16 @@ impl Renderer<'_> {
                         .child(self.presented(interface, opened.screen))
                         .into_any_element();
                 }
-                if selected.is_some_and(|selection| selection.node == Some(node.id)) {
+                if let Some(decorate) = self.decoration {
+                    element = decorate(
+                        EditSelection {
+                            screen: screen.id,
+                            section: Some(section.id),
+                            node: Some(node.id),
+                        },
+                        element,
+                    );
+                } else if selected.is_some_and(|selection| selection.node == Some(node.id)) {
                     element = div()
                         .min_w(px(0.))
                         .rounded_md()
@@ -1006,7 +1049,14 @@ impl Renderer<'_> {
                 tone,
             } => {
                 let action = *action;
+                let allowed = self.project.is_none_or(|(tools, source)| {
+                    tools.rules.get(&id).is_none_or(|rule| {
+                        self.rule_result(screen, action.source().unwrap_or(source), *rule)
+                            .0
+                    })
+                });
                 if let Action::Navigate { screen: target } = action
+                    && allowed
                     && tone.is_none_or(|tone| tone == Tone::Neutral)
                 {
                     observed.enabled = Some(true);
@@ -1045,14 +1095,15 @@ impl Renderer<'_> {
                     }
                     _ => None,
                 };
-                let enabled = match action {
-                    Action::Navigate { .. } | Action::Present { .. } => true,
-                    Action::Increment | Action::Reset => self.can_counter,
-                    Action::AssignIncident | Action::ApproveRequest if self.simulate => {
-                        selected.is_some_and(|row| !row.done)
-                    }
-                    _ => self.can_operate && command.is_some(),
-                };
+                let enabled = allowed
+                    && match action {
+                        Action::Navigate { .. } | Action::Present { .. } => true,
+                        Action::Increment | Action::Reset => self.can_counter,
+                        Action::AssignIncident | Action::ApproveRequest if self.simulate => {
+                            selected.is_some_and(|row| !row.done)
+                        }
+                        _ => self.can_operate && command.is_some(),
+                    };
                 observed.enabled = Some(enabled);
                 if let Some(command) = command.filter(|command| Some(*command) == self.confirmation)
                 {

@@ -611,30 +611,9 @@ impl Journal {
 
         div()
             .id("editor-tools")
-            .rounded_lg()
-            .border_1()
-            .border_color(rgb(SEAM))
+            .rounded_md()
             .bg(rgb(SHELL))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .flex_wrap()
-                    .gap_2()
-                    .px_3()
-                    .pt_2()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(div().w(px(3.)).h(px(11.)).rounded_sm().bg(rgb(PINK)))
-                            .child(caption("EDITOR TOOLS")),
-                    )
-                    .child(div().text_xs().text_color(rgb(QUIET)).child("RICH TEXT")),
-            )
-            .child(formatting.px_3().pt_2().pb_2())
+            .child(formatting.px_2().py_1())
             .children(ribbon)
             .child(
                 actions

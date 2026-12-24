@@ -108,6 +108,7 @@ impl NativeFrame {
 impl Check {
     fn require(rule: &'static str, result: Result<(), &'static str>) -> Self {
         Self {
+            location: None,
             rule,
             status: Status::from(result.is_ok()),
             evidence: result.err().unwrap_or("Satisfied").into(),
@@ -154,6 +155,7 @@ impl NativeReport {
                 }
             };
             self.checks.push(Check {
+                location: None,
                 rule: "Paint bounds",
                 status,
                 evidence: format!("{region:?} · {evidence}"),

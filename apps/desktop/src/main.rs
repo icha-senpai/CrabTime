@@ -29,6 +29,19 @@ fn attach_trace_console() {
     }
 }
 
+fn preference_file(key: &str) -> Option<std::path::PathBuf> {
+    // Neither endpoint nor project names should become path components.
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut namespace = DefaultHasher::new();
+    (HOST, DATABASE, key).hash(&mut namespace);
+    Some(
+        std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA")?)
+            .join("CrabTime")
+            .join("Preferences")
+            .join(format!("{:016x}.json", namespace.finish())),
+    )
+}
+
 fn main() {
     #[cfg(windows)]
     let setup = std::env::args().any(|arg| arg == "--setup")
@@ -114,6 +127,16 @@ fn main() {
             cx,
             connecting,
             crabtime_ui::Options {
+                preferences: crabtime_ui::PreferenceStore {
+                    read: |key| std::fs::read_to_string(preference_file(key)?).ok(),
+                    write: |key, value| {
+                        let Some(path) = preference_file(key) else { return false };
+                        let staging = path.with_extension(format!("{}.tmp", std::process::id()));
+                        std::fs::create_dir_all(path.parent().unwrap()).is_ok()
+                            && std::fs::write(&staging, value).is_ok()
+                            && std::fs::rename(staging, path).is_ok()
+                    },
+                },
                 session_name: "Windows session",
                 save_token: None,
                 admin_ready,

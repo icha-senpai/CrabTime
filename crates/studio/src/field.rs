@@ -1991,6 +1991,34 @@ impl Render for Field {
         let focused = self.focus.is_focused(window);
         let editable = self.mode != Mode::Article;
         let menu = self.menu.filter(|_| focused);
+        let formatting = if focused
+            && self.mode == Mode::Body
+            && !self.dragging
+            && self.marked.is_none()
+            && menu.is_none()
+        {
+            self.layout.as_ref().and_then(|layout| {
+                let selection = self.buffer.selection();
+                if selection.is_empty() {
+                    return None;
+                }
+                let spans = layout.fragments(selection, layout.bounds);
+                let first = spans.first()?;
+                let last = spans.last()?;
+                let above = first.origin.y - px(42.);
+                let below = last.origin.y + last.size.height + px(5.);
+                let y = if above >= px(0.) {
+                    above
+                } else if below + px(40.) < window.viewport_size().height {
+                    below
+                } else {
+                    return None;
+                };
+                Some(point(first.origin.x, y))
+            })
+        } else {
+            None
+        };
         div()
             .track_focus(&self.focus)
             .key_context(match self.mode {
@@ -2076,6 +2104,54 @@ impl Render for Field {
             })
             .when_some(menu, |el, position| {
                 el.child(self.render_menu(position, cx))
+            })
+            .when_some(formatting, |el, pos| {
+                el.child(deferred(
+                    anchored().position(pos).snap_to_window().child(
+                        div()
+                            .flex()
+                            .occlude()
+                            .p_1()
+                            .gap_1()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(rgb(self.palette.border))
+                            .bg(rgb(self.palette.surface))
+                            .children(
+                                [
+                                    (Mark::Bold, "B", "Bold"),
+                                    (Mark::Italic, "I", "Italic"),
+                                    (Mark::Underline, "U", "Underline"),
+                                    (Mark::Strike, "S", "Strike"),
+                                ]
+                                .into_iter()
+                                .map(|(mark, face, name)| {
+                                    div()
+                                        .id(format!("selection-{name}"))
+                                        .aria_label(name)
+                                        .role(gpui::Role::Button)
+                                        .text_sm()
+                                        .px_2()
+                                        .py_1()
+                                        .cursor_pointer()
+                                        .text_color(rgb(if self.mark_active(mark) {
+                                            self.palette.accent
+                                        } else {
+                                            self.palette.muted
+                                        }))
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(move |field, _, w, cx| {
+                                                w.prevent_default();
+                                                cx.stop_propagation();
+                                                field.toggle(mark, cx);
+                                            }),
+                                        )
+                                        .child(face)
+                                }),
+                            ),
+                    ),
+                ))
             })
     }
 }
