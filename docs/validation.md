@@ -2,6 +2,35 @@
 
 The counter/notes measurements below are historical, from before the blog editor was added. For the current workflows see [CrabTime Journal](blog.md) and [Build and extend CrabTime](build-and-extend.md).
 
+## Layout and Horizon regression checks
+
+**Checklist, not a new test report.** Use the [isolated workbench](ui-workbench.md#run-on-a-fresh-local-database).
+Record source revision and local changes, host/build, viewport and scale,
+role, observed revision, expected versus actual result and any skipped cases.
+Do not attach tokens, private articles or unredacted traces.
+
+| Exercise | Pass condition |
+| --- | --- |
+| [Presentation test](ui-workbench.md#try-one-destination-five-ways), Windows and browser | All five modes reach the same destination. Overrides win only on their target. Removing one restores inheritance. Blocking the popup reports failure, not fallback. |
+| Sample versus live | Child and parent see a sample increment, an independent subscriber does not. Live rows allow inspection but no mutations. Confirm a published reader cannot write either. |
+| Window lifetime | Navigate and select separately in the child. Switch preview data, replace a draft or publish a replacement revision; old child intents cannot affect the replacement. Closing a child does not drop the parent session. |
+| Ownership and outage | Follow the [Studio and Lab walkthrough](app-architecture.md#regression-walkthrough). Verify retained edits, sample behavior during an outage, same-identity recovery and no automatic replay of uncertain writes. |
+| Navigation and rollback | Reorder screens, change home, toggle tabs and move a tool first. Check an observer, publish a second revision and restore the previous layout. All tools remain available; committed record changes survive. |
+| Header consistency | Visit all seven destinations. At fixed width only the active marker changes, not label positions. Test notices, settings and Members on the full header. At 799/800 px check rail/menu transitions, outside dismissal and return Home. |
+| Native frame and reflow | Compare Operations at 1920 and 1919 px and sidebar behavior at 1140/1139. Test Home at 1120/1119 and 735/734 **available** pixels and the [masthead thresholds](horizon-os.md#header-and-responsive-layout). Check cropping, clipping, wrapping, scrolling and footer reachability. |
+| Action boundaries | Home Join/Leave changes local count and dossier only. Operations calendar, filters and signup cause no state change or database request. |
+
+**Recorded native comparison:** the [Operations capture](horizon-os.md#native-penpot-operations-import)
+reported a mean absolute difference of 4.29/255 per RGB channel in Chromium
+at 1:1. This is neither a pass threshold nor a Home, Windows or interaction
+result. The earlier SVG comparison below used a different reference.
+
+## App ownership and presentations
+
+- Windows and browser release builds passed. `cargo test --locked --offline --release --workspace --quiet` passed 86 tests, with four database integration tests ignored. `cargo fmt --all --check` and `git diff --check` passed.
+- On a disposable SpaceTimeDB instance, the Windows app retained unsaved Studio edits while switching to Lab and using a second native window during a proxy outage. After reconnecting under the same identity, Studio saved the edits. Chrome opened an actual popup and displayed the shared preview counter; its increment did not affect the database counter. The browser also exercised the page, expandable panel, drawer, modal, and a simulated blocked popup.
+- The ownership refactor preserved the earlier SVG-based Operations capture pixel-for-pixel. That was a regression comparison of the previous implementation; see [Horizon OS](horizon-os.md) for the native GPUI import and its comparison against Penpot.
+
 ## Build and Lab recheck
 
 December 21, 2026, checkout `8ed93d7`, Windows MSVC and the pinned toolchain:

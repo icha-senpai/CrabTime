@@ -1,5 +1,7 @@
 #![cfg(target_arch = "wasm32")]
 
+mod popups;
+
 use crabtime_stdb_client::{Client, DATABASE, HOST};
 use crabtime_ui::{
     Navigation, Route, RouteListener,
@@ -133,6 +135,21 @@ fn open_schema_editor() {
 #[wasm_bindgen(start)]
 pub fn start() {
     gpui_platform::web_init();
+    if popups::is_popup() {
+        // Never restore credentials or start a transport inside a popup.
+        if let Some((source, launch)) = popups::connect() {
+            gpui_platform::single_threaded_web().run(move |cx| {
+                load_fonts(cx);
+                crabtime_ui::open_popup_view(cx, source, launch, popups::open);
+            });
+        } else if let Some(doc) = web_sys::window().and_then(|window| window.document()) {
+            if let Ok(Some(boot)) = doc.query_selector("#boot") {
+                boot.set_text_content(Some("This layout popup has no parent workspace."));
+                let _ = boot.set_attribute("id", "popup-error");
+            }
+        }
+        return;
+    }
     if let Some(document) = web_sys::window().and_then(|window| window.document()) {
         document.set_title(&format!("CrabTime · {DATABASE}"));
     }
@@ -149,23 +166,7 @@ pub fn start() {
                 .is_some()
         });
     gpui_platform::single_threaded_web().run(move |cx| {
-        cx.text_system()
-            .add_fonts(vec![
-                Cow::Borrowed(
-                    include_bytes!("../../../assets/fonts/IBMPlexSans-Regular.ttf").as_slice(),
-                ),
-                Cow::Borrowed(
-                    include_bytes!("../../../assets/fonts/IBMPlexSans-SemiBold.ttf").as_slice(),
-                ),
-                Cow::Borrowed(
-                    include_bytes!("../../../assets/fonts/IBMPlexSans-Italic.ttf").as_slice(),
-                ),
-                Cow::Borrowed(
-                    include_bytes!("../../../assets/fonts/IBMPlexSans-SemiBoldItalic.ttf")
-                        .as_slice(),
-                ),
-            ])
-            .expect("embedded IBM Plex fonts");
+        load_fonts(cx);
         crabtime_ui::open(
             cx,
             Client::connect(token),
@@ -191,7 +192,27 @@ pub fn start() {
                 diagnostics_folder: None,
                 picture_picker: Some(choose_picture),
                 schema_editor: schema_editor.then_some(open_schema_editor),
+                popup: Some(popups::open),
             },
         );
     });
+}
+
+fn load_fonts(cx: &mut gpui::App) {
+    cx.text_system()
+        .add_fonts(vec![
+            Cow::Borrowed(
+                include_bytes!("../../../assets/fonts/IBMPlexSans-Regular.ttf").as_slice(),
+            ),
+            Cow::Borrowed(
+                include_bytes!("../../../assets/fonts/IBMPlexSans-SemiBold.ttf").as_slice(),
+            ),
+            Cow::Borrowed(
+                include_bytes!("../../../assets/fonts/IBMPlexSans-Italic.ttf").as_slice(),
+            ),
+            Cow::Borrowed(
+                include_bytes!("../../../assets/fonts/IBMPlexSans-SemiBoldItalic.ttf").as_slice(),
+            ),
+        ])
+        .expect("embedded IBM Plex fonts");
 }

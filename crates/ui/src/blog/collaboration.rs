@@ -3,7 +3,7 @@ use super::{
     buffer::{Buffer, TextMap, document_chars},
     merge::{Conflict, Prefer, merge_after_write},
 };
-use crate::{Board, Route};
+use crate::{Journal, Route};
 use crabtime_domain::blog::Document;
 use gpui::{Context, Div, Window, div, prelude::*, rgb};
 use std::rc::Rc;
@@ -109,7 +109,7 @@ impl Editor {
         revision: u64,
         saved: Form,
         working: &Form,
-        cx: &mut Context<Board>,
+        cx: &mut Context<Journal>,
     ) {
         let before = self.generations(cx);
         self.title
@@ -124,14 +124,15 @@ impl Editor {
     }
 }
 
-impl Board {
+impl Journal {
     pub(super) fn render_presence(&self, id: u128, revision: u64, cx: &mut Context<Self>) -> Div {
         use crate::{
             after_dark::{MINT, MUTED, PEACH},
             button,
         };
-        let can_name = self.live
+        let can_name = self.connection.live
             && self
+                .connection
                 .client
                 .as_ref()
                 .is_some_and(|client| client.editor_names_available());
@@ -234,7 +235,7 @@ impl Board {
         }) else {
             return;
         };
-        if !self.live
+        if !self.connection.live
             || editor.pending.is_some()
             || editor.preview.is_some()
             || editor.input_busy(cx)
@@ -268,8 +269,8 @@ impl Board {
     /// Apply incoming changes immediately; only the regular tick sends changes.
     pub(crate) fn sync_draft(&mut self, tick: bool, cx: &mut Context<Self>) {
         if tick
-            && self.live
-            && let Some(client) = &self.client
+            && self.connection.live
+            && let Some(client) = &self.connection.client
         {
             client.repair_draft_watch();
         }
@@ -283,20 +284,22 @@ impl Board {
         let row = rows.open_draft.as_ref().filter(|row| {
             row.id == editor.id && head.is_some_and(|head| head.revision == row.revision)
         });
-        if tick && self.live && in_studio && !self.name_sent {
+        if tick && self.connection.live && in_studio && !self.name_sent {
             self.name_sent = self
+                .connection
                 .client
                 .as_ref()
                 .is_some_and(|client| client.set_editor_name(self.editor_name.clone()));
         }
         if !matches!(route, Route::Studio | Route::StudioLibrary)
-            || !self.live
+            || !self.connection.live
             || editor.preview.is_some()
         {
             if tick {
                 editor.draft_sync.pause_autosave();
                 if self.cursor_sent.is_some()
                     && self
+                        .connection
                         .client
                         .as_ref()
                         .is_some_and(|client| client.share_cursor(None))
@@ -358,6 +361,7 @@ impl Board {
             }
         }
         let shared = self
+            .connection
             .client
             .as_ref()
             .is_some_and(|client| client.collaboration_available());
@@ -387,6 +391,7 @@ impl Board {
             && shared
             && self.cursor_sent != share
             && self
+                .connection
                 .client
                 .as_ref()
                 .is_some_and(|client| client.share_cursor(share))

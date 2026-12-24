@@ -6,7 +6,9 @@ CrabTime is both a **collaborative writing studio and publishing journal** you c
 
 The journal is the working reference app. Write in the same private draft with other editors, preview it as a reader will see it, and publish when it’s ready. The Windows and WebAssembly clients share the **same Rust editor, GPUI interface, and SpaceTimeDB client**; the browser shell isn’t a separate editor.
 
-**Today, those capabilities are Lab demos.** You can publish a layout into an open client or [create a real SpaceTimeDB table from the browser](#try-native-schema-in-the-browser), but the schema demo runs on a disposable database and doesn’t change your journal. The [roadmap vision](docs/CrabTime_Experimental_Lab_Roadmap_v0.1.md#1-vision) explains how those experiments lead back to CrabTime itself. [CrabStack](https://github.com/icha-senpai/CrabStack) is the intended home for the parts that prove reusable.
+**Today, self-editing is experimental.** You can publish a layout into an open client or [create a real SpaceTimeDB table from the browser](#try-native-schema-in-the-browser), but the schema demo runs on a disposable database and doesn’t change your journal.
+
+The [long-term goal](docs/project-vision.md) is to reuse both individual components and whole features. A Horizon card should fit another workflow, and the same Studio should eventually power an organization-private Horizon 2 Databank. Neither is an installable Builder package today. [CrabStack](https://github.com/icha-senpai/CrabStack) is the intended home for the parts that prove reusable.
 
 ## What you can do in the journal
 
@@ -25,7 +27,8 @@ In a separate six-browser test on a draft of the same size, switching from full-
 
 **Working today:**
 
-- **Live layouts.** Build a screen from shared components and approved actions, then publish it into an already-open Windows or browser client. Restoring an earlier layout doesn’t roll back business records. See the [Dynamic UI Lab](docs/dynamic-lab.md) and [workbench](docs/ui-workbench.md).
+- **Live layouts.** Compose multiple screens, try navigation and real popups or windows without committing preview writes, then publish to open clients. Restoring an earlier layout doesn’t roll back business records. Start with the [V2 workbench](docs/ui-workbench.md) or the [V1 counter example](docs/dynamic-lab.md).
+- **Horizon OS.** Explore two [Penpot-derived GPUI pages](docs/horizon-os.md) with shared navigation and responsive layouts. Home signup is local; Operations business controls are visual examples.
 - **Native schema in the browser.** Define a SpaceTimeDB table, review the generated Rust, and apply the module update without leaving the browser. The open Builder discovers the new data source and its **Use one unit** action. We verified that widening a field from `u32` to `u64` preserved the existing row and published layout, and that the same browser session could use a quantity above `u32::MAX` afterward.
 - **Shared human–agent drafts.** A person and a coding agent can edit the same private draft through SpaceTimeDB. CrabTime attributes changes, rejects conflicting edits to the same field, and reserves publication for the Lab admin. See the [shared-draft demo](docs/agent-workbench.md).
 - **Bring Your Own UI.** Two clients can use different local skins on the same workflow without changing what its controls do or what either client can access. See the [Horizon skin demo](docs/byoui-lab.md).
@@ -46,7 +49,12 @@ The publisher starts its own **disposable, loopback-only** database and never to
 
 ## Guides
 
+**[Documentation index](docs/README.md)** · [Development principles](docs/development-principles.md) · [Interaction model](docs/interaction-model.md) · [Penpot import](docs/penpot-to-gpui.md) · [Data modeling](docs/data-modeling.md)
+
 - [Build targets and feature implementation](docs/build-and-extend.md)
+- [App ownership and interactive layout presentations](docs/app-architecture.md)
+- [Portable modules roadmap: Studio to Horizon 2 Databank](docs/portable-modules.md)
+- [Component library and themes roadmap: Horizon OS](docs/component-library.md)
 - [Lab implementation map and remaining roadmap](docs/lab-implementation.md)
 - [Studio, publishing, and editor permissions](docs/blog.md)
 - [Signed Dev releases, CrabTime Setup, and updates](docs/releases.md)
@@ -147,10 +155,10 @@ Open [http://127.0.0.1:8081/?trace=1](http://127.0.0.1:8081/?trace=1) in a brows
 | [`crates/module-bindings`](crates/module-bindings) | CLI-generated schema, reducer and query bindings used by both clients |
 | [`crates/stdb-client`](crates/stdb-client) | Shared SDK connection, typed subscriptions, draft assembly, writes, and reconnect handling |
 | [`crates/studio`](crates/studio) | Reusable GPUI editing and reading surface, buffer, formatting commands, and host palette |
-| [`crates/ui`](crates/ui) | Journal shell, searchable archive, Studio toolbar, collaboration, and Lab |
+| [`crates/ui`](crates/ui) | Shared app shell and session, retained Journal and Lab views, Studio toolbar, collaboration, layout renderer and Horizon |
 | [`apps/desktop`](apps/desktop) | Windows app and Setup, update verification, and local diagnostics |
-| [`apps/web`](apps/web) | WASM bootstrap, browser routing and file picker, and release updates |
-| [`scripts`](scripts), [`packaging/windows`](packaging/windows) | Dev signing, MSIX packaging, release staging, and diagnostics reporting |
-| [`assets`](assets) | Shared red crab mark and embedded IBM Plex Sans with its SIL Open Font License |
+| [`apps/web`](apps/web) | WASM bootstrap, browser routing, popups, file picker, schema UI and release updates |
+| [`scripts`](scripts), [`packaging/windows`](packaging/windows) | Penpot extraction, disposable schema publisher, Dev signing, MSIX packaging, release staging and diagnostics |
+| [`assets`](assets) | Crab mark, IBM Plex Sans, Horizon skin, imported layers, artwork, fonts and license notices |
 
 **Deployment scope:** The documented setup is for local development. Drafts are restricted to configured editors on the server, but published posts and Lab activity are public to anyone who can reach the journal. Don’t expose the local setup as-is; configure production authentication and hosting first.

@@ -23,7 +23,51 @@ pub struct Interface {
     pub home: u16,
     #[serde(default, skip_serializing_if = "Theme::is_default")]
     pub theme: Theme,
+    #[serde(default, skip_serializing_if = "WorkspaceChrome::is_default")]
+    pub chrome: WorkspaceChrome,
     pub screens: Vec<Screen>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct WorkspaceChrome {
+    pub screen_tabs: bool,
+    pub builder_tools: [BuilderTool; 3],
+}
+
+impl WorkspaceChrome {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+impl Default for WorkspaceChrome {
+    fn default() -> Self {
+        Self {
+            screen_tabs: false,
+            builder_tools: BuilderTool::ALL,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BuilderTool {
+    Outline,
+    Properties,
+    Add,
+}
+
+impl BuilderTool {
+    pub const ALL: [Self; 3] = [Self::Outline, Self::Properties, Self::Add];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Outline => "Outline",
+            Self::Properties => "Properties",
+            Self::Add => "Add",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -114,12 +158,86 @@ pub enum Component {
     deny_unknown_fields
 )]
 pub enum Action {
-    Navigate { screen: u16 },
+    Navigate {
+        screen: u16,
+    },
+    Present {
+        screen: u16,
+        appearance: Presentation,
+    },
     Increment,
     Reset,
     AssignIncident,
     ApproveRequest,
-    Native { source: u16, action: u16 },
+    Native {
+        source: u16,
+        action: u16,
+    },
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OpenAs {
+    #[default]
+    Page,
+    Expandable,
+    Drawer,
+    Modal,
+    SeparateWindow,
+}
+
+impl OpenAs {
+    pub const ALL: [Self; 5] = [
+        Self::Page,
+        Self::Expandable,
+        Self::Drawer,
+        Self::Modal,
+        Self::SeparateWindow,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Page => "Page",
+            Self::Expandable => "Expandable panel",
+            Self::Drawer => "Drawer",
+            Self::Modal => "Modal",
+            Self::SeparateWindow => "Popup / window",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Presentation {
+    pub default: OpenAs,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browser: Option<OpenAs>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desktop: Option<OpenAs>,
+}
+
+impl Presentation {
+    pub fn resolve(self, browser: bool) -> OpenAs {
+        (if browser { self.browser } else { self.desktop }).unwrap_or(self.default)
+    }
+}
+
+impl Action {
+    pub fn destination(self) -> Option<(u16, Presentation)> {
+        match self {
+            Self::Navigate { screen } => Some((screen, Presentation::default())),
+            Self::Present { screen, appearance } => Some((screen, appearance)),
+            _ => None,
+        }
+    }
+
+    pub fn open(screen: u16, appearance: Presentation) -> Self {
+        if appearance == Presentation::default() {
+            Self::Navigate { screen }
+        } else {
+            Self::Present { screen, appearance }
+        }
+    }
 }
 
 impl Interface {
@@ -195,6 +313,15 @@ impl Interface {
         if self.version == SCHEMA_VERSION && !self.theme.is_default() {
             return Err("Themes require interface version 2");
         }
+        if self.version == SCHEMA_VERSION && !self.chrome.is_default() {
+            return Err("Workspace chrome requires interface version 2");
+        }
+        if !BuilderTool::ALL
+            .iter()
+            .all(|tool| self.chrome.builder_tools.contains(tool))
+        {
+            return Err("Builder tools must include Outline, Properties and Add exactly once");
+        }
         if self.screens.is_empty() || self.screens.len() > MAX_SCREENS {
             return Err("Invalid number of screens");
         }
@@ -226,10 +353,8 @@ impl Interface {
                     if self.version == SCHEMA_VERSION && !node.component.is_legacy() {
                         return Err("This component or action requires interface version 2");
                     }
-                    if let Component::Button {
-                        action: Action::Navigate { screen },
-                        ..
-                    } = node.component
+                    if let Component::Button { action, .. } = node.component
+                        && let Some((screen, _)) = action.destination()
                     {
                         destinations.insert(screen);
                     }
@@ -295,6 +420,7 @@ pub fn example(alternate: bool) -> String {
         version: SCHEMA_VERSION,
         home: 1,
         theme: Theme::default(),
+        chrome: WorkspaceChrome::default(),
         screens: vec![
             Screen {
                 id: 1,
@@ -361,6 +487,49 @@ pub fn example(alternate: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn presentation_targets_and_host_overrides_round_trip() {
+        let mut layout = presentation_example();
+        let appearance = Presentation {
+            default: OpenAs::Drawer,
+            browser: Some(OpenAs::SeparateWindow),
+            desktop: None,
+        };
+        let action = Action::open(2, appearance);
+        layout.screens[0].sections[0].nodes[0]
+            .component
+            .bind(Binding::Trigger(action));
+        let decoded = Interface::decode(&serde_json::to_string(&layout).unwrap()).unwrap();
+        assert_eq!(decoded.action(1), Some(action));
+        assert_eq!(appearance.resolve(true), OpenAs::SeparateWindow);
+        assert_eq!(appearance.resolve(false), OpenAs::Drawer);
+        assert_eq!(action.source(), None);
+        assert_eq!(
+            Action::open(2, Presentation::default()),
+            Action::Navigate { screen: 2 }
+        );
+        layout.screens.pop();
+        assert_eq!(layout.validate(), Err("Navigation target does not exist"));
+    }
+
+    #[test]
+    fn editable_chrome_never_removes_a_builder_tool() {
+        let mut layout = presentation_example();
+        layout.chrome.builder_tools.rotate_right(1);
+        assert_eq!(
+            Interface::decode(&serde_json::to_string(&layout).unwrap()).unwrap(),
+            layout
+        );
+        layout.chrome.builder_tools = [BuilderTool::Add; 3];
+        assert!(layout.validate().is_err());
+        let legacy = example(false);
+        assert!(!legacy.contains("\"chrome\""));
+        assert_eq!(
+            Interface::decode(&legacy).unwrap().chrome,
+            WorkspaceChrome::default()
+        );
+    }
 
     #[test]
     fn both_examples_use_stable_ids_and_typed_actions() {

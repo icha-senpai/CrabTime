@@ -1,15 +1,15 @@
 //! A bounded, purely local visual package. None of these fields are layout
 //! data or action inputs, and none of this state is sent to SpaceTimeDB.
+use super::Lab;
 use super::kit::Tokens;
-use crate::{Board, Route};
 use crabtime_domain::lab::{Theme, Tone};
 use gpui::{Context, Div, Window, div, prelude::*};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 pub(super) const HORIZON: &str = include_str!("../../../../assets/horizon.skin.json");
 const MAX_PACKAGE_BYTES: usize = 8 * 1024;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
 #[serde(
     tag = "style",
     content = "parameters",
@@ -22,7 +22,7 @@ pub(super) enum ActionStyle {
     Brackets,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
 #[serde(
     tag = "style",
     content = "parameters",
@@ -264,7 +264,7 @@ impl Appearance {
     }
 }
 
-impl Board {
+impl Lab {
     fn import_skin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
             self.dynamic_lab.appearance.preview(&text);
@@ -278,7 +278,7 @@ impl Board {
             let _ = board.update_in(cx, |board, _, cx| {
                 let state = &mut board.dynamic_lab.appearance;
                 state.reading = false;
-                if state.open && board.route == Some(Route::Lab) {
+                if state.open && board.dynamic_lab.tab == super::Tab::Published {
                     if let Some(text) = text {
                         state.preview(&text);
                     } else {

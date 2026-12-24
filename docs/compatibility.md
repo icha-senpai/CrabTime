@@ -17,6 +17,12 @@ See also the current [GPUI Windows guide](https://gpui.rs/docs/platforms/windows
 
 ## What differs by target
 
+For layout presentations, distinguish one browser canvas **per document**
+from one app session. A [detached browser view](app-architecture.md#layouts-presentations-and-authority)
+uses a same-origin popup document; Windows opens a native window. Both reuse
+the parent session. The [Horizon fonts and artwork](../assets/horizon-os/README.md)
+are bundled in addition to the base UI fonts below.
+
 - **Windows:** `gpui_platform::application()` selects Win32, Direct3D 11, and DirectWrite. The release build needs the SDK's `fxc.exe`; set `GPUI_FXC_PATH` if auto-discovery fails. The native SDK's synchronous `build()` is run off the window thread.
 - **Browser:** `gpui_platform::single_threaded_web()` and disabled `gpui_platform` default features avoid nightly, workers, `SharedArrayBuffer`, and COOP/COEP headers. GPUI owns one canvas; it tries WebGPU, then WebGL2. The web text system starts without fonts, so the [WASM entry point](../apps/web/src/lib.rs) registers four bundled IBM Plex Sans faces (regular, semibold, and both italics) before opening the window. Keep the accompanying OFL notice when distributing.
 - **WASM tooling:** The GPUI web crate needs `wasm-bindgen` at least 0.2.120. An initial 0.2.114 pin could not resolve. `wasm-bindgen` 0.2.130 and `web-sys` 0.3.107 build together; the CLI must match the crate. Serve `.wasm` as `application/wasm` over HTTP, not `file://`.

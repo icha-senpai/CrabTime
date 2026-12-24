@@ -1,9 +1,8 @@
 //! Native rendering of the supplied Horizon OS mockup. All state is local to
 //! the tab; the sample account, events, and contracts are not journal records.
-use crate::Board;
 use gpui::{
     App, Bounds, ClickEvent, Context, Div, ElementId, FontWeight, Image, ImageFormat, ObjectFit,
-    Role, SharedString, Stateful, Window, canvas, div, fill, img, linear_color_stop,
+    Role, ScrollHandle, SharedString, Stateful, Window, canvas, div, fill, img, linear_color_stop,
     linear_gradient, point, prelude::*, px, rgb, rgba, size, svg,
 };
 use std::{
@@ -20,14 +19,12 @@ const AMBER: u32 = 0xfcd34d;
 const MINT: u32 = 0x7be3b3;
 const EDGE: u32 = 0x3e586a;
 const NIGHT: u32 = 0x07141c;
-const CARD: u32 = 0x172432;
-const TRAY: u32 = 0x182432;
+const CARD: u32 = 0x1e2a36;
+const TRAY: u32 = 0x18232f;
 const ROOT: &str = "Barlow Condensed";
 const MONO: &str = "Share Tech Mono";
-// The screenshot is a denser wide layout than the export's 1440px frame.
-const HERO_HEIGHT: f32 = 242.; // 295px in the export
-const SQUAD_BANNER_HEIGHT: f32 = 156.; // 190px in the export
-const GRID_GAP: f32 = 26.; // 32px in the export
+const SQUAD_BANNER_HEIGHT: f32 = 180.;
+const GRID_GAP: f32 = 32.;
 const HUD_GRID: usize = 56;
 
 pub(crate) fn load_fonts(cx: &mut App) {
@@ -37,6 +34,12 @@ pub(crate) fn load_fonts(cx: &mut App) {
         ),
         Cow::Borrowed(
             include_bytes!("../../../../assets/horizon-os/BarlowCondensed-Bold.ttf").as_slice(),
+        ),
+        Cow::Borrowed(
+            include_bytes!("../../../../assets/horizon-os/BarlowCondensed-Medium.ttf").as_slice(),
+        ),
+        Cow::Borrowed(
+            include_bytes!("../../../../assets/horizon-os/BarlowCondensed-SemiBold.ttf").as_slice(),
         ),
         Cow::Borrowed(
             include_bytes!("../../../../assets/horizon-os/ShareTechMono-Regular.ttf").as_slice(),
@@ -110,32 +113,77 @@ enum Detail {
     FontLicenses,
 }
 
+use super::horizon_operations::reflow::{self, MobileMenu};
+#[path = "horizon_welcome.rs"]
+mod welcome;
+
 #[derive(Default)]
 pub(super) struct Portal {
     page: Page,
+    mobile_menu: Option<MobileMenu>,
     detail: Option<Detail>,
     joined: bool,
+    scroll: ScrollHandle,
+    operation: Operation,
+}
+
+/// Home renders data; Operations imports the design's static sample content.
+pub(super) struct Operation {
+    pub title: String,
+    pub schedule: String,
+    pub summary: String,
+    pub countdown: String,
+    pub leader: String,
+    pub signed_up: u8,
+    pub capacity: u8,
+}
+
+impl Default for Operation {
+    fn default() -> Self {
+        Self {
+            title: "Beginners Guide to Horizon".into(),
+            schedule: "Wed 23 Dec · 17:00 · Stanton › Seraphim Station".into(),
+            summary: "Wed 23 Dec · 17:00 · Seraphim Station · Leader: Saloon".into(),
+            countdown: "2d 22:14:49".into(),
+            leader: "Saloon".into(),
+            signed_up: 10,
+            capacity: 50,
+        }
+    }
 }
 
 impl Portal {
+    pub fn new(operation: Operation) -> Self {
+        Self {
+            operation,
+            ..Self::default()
+        }
+    }
+
     fn open(&mut self, page: Page) {
         self.page = page;
+        self.mobile_menu = None;
         self.detail = None;
     }
 
     fn signup(&self) -> (u8, &'static str) {
         if self.joined {
-            (11, "LEAVE")
+            (
+                self.operation
+                    .signed_up
+                    .saturating_add(1)
+                    .min(self.operation.capacity),
+                "LEAVE",
+            )
         } else {
-            (10, "JOIN")
+            (self.operation.signed_up, "JOIN")
         }
     }
 }
 
-const MISSION: &str = "Beginners Guide to NO-HO-HO-VA";
 const SQUAD: &str = "Horizon Armed Forces";
 const SQUAD_DESCRIPTION: &str = "The defensive backbone of Horizon. Fleet escorts, station defence and rapid-response patrols across Stanton and Nyx.";
-const BULLETIN: &str = "Server patch 4.0.2 — ops paused tonight";
+const BULLETIN: &str = "Server patch 4.0.2 – ops paused tonight";
 const BULLETIN_BODY: &str = "All 22:00 ops are moved to Monday. Check your squad channel for updated times and re-confirm your signup.";
 
 struct Contract {
@@ -209,7 +257,6 @@ fn columns(width: f32) -> usize {
 
 #[derive(Clone, Copy)]
 enum Icon {
-    Bell,
     Calendar,
     Mic,
     Search,
@@ -226,7 +273,6 @@ impl Icon {
             };
         }
         let art = match self {
-            Self::Bell => glyph!("M5 17h14l-2-3V9A5 5 0 0 0 7 9v5zm5 3h4"),
             Self::Calendar => glyph!("M4 6h16v14H4zm0 4h16M8 4v4m8-4v4"),
             Self::Mic => {
                 glyph!("M9 10V6a3 3 0 0 1 6 0v4a3 3 0 0 1-6 0zm-3 0a6 6 0 0 0 12 0m-6 6v5m-3 0h6")
@@ -246,20 +292,205 @@ impl Icon {
     }
 }
 
-impl Board {
+impl Render for Portal {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let width = f32::from(window.viewport_size().width);
+        if width < reflow::MOBILE_WIDTH {
+            let body = self.render_horizon(window, cx);
+            return self.mobile_layout(width, body, cx).into_any_element();
+        }
+        self.mobile_menu = None;
+        div()
+            .id("horizon-scroll")
+            .size_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
+            .child(self.render_horizon(window, cx))
+            .into_any_element()
+    }
+}
+
+impl Portal {
+    fn toggle_menu(&mut self, menu: MobileMenu, cx: &mut Context<Self>) {
+        self.mobile_menu = (self.mobile_menu != Some(menu)).then_some(menu);
+        cx.notify();
+    }
+
+    fn mobile_layout(&self, width: f32, body: Div, cx: &mut Context<Self>) -> Div {
+        let tools = self.mobile_menu == Some(MobileMenu::Tools);
+        let navigation = self.mobile_menu == Some(MobileMenu::Navigation);
+        let logo = control(
+            div()
+                .relative()
+                .w(px(56.))
+                .h(px(56.))
+                .flex_none()
+                .rounded(px(16.))
+                .bg(rgb(0x111e26))
+                .border_1()
+                .border_color(rgb(EDGE))
+                .flex()
+                .items_center()
+                .justify_center(),
+            "operations-tools",
+            if tools { "Close tools" } else { "Open tools" },
+            cx.listener(|portal, _, _, cx| portal.toggle_menu(MobileMenu::Tools, cx)),
+        )
+        .child(reflow::rail_logo())
+        .child(
+            div()
+                .absolute()
+                .top(px(0.))
+                .left(px(15.))
+                .w(px(24.))
+                .h(px(2.))
+                .bg(rgb(CYAN)),
+        );
+        let hamburger = control(
+            flow()
+                .size(px(44.))
+                .flex_none()
+                .rounded_lg()
+                .items_center()
+                .justify_center()
+                .gap_1()
+                .border_1()
+                .border_color(rgb(if navigation { CYAN } else { EDGE }))
+                .bg(rgb(CARD)),
+            "operations-navigation",
+            if navigation {
+                "Close navigation"
+            } else {
+                "Open navigation"
+            },
+            cx.listener(|portal, _, _, cx| portal.toggle_menu(MobileMenu::Navigation, cx)),
+        )
+        .children((0..3).map(|_| div().w(px(20.)).h(px(2.)).rounded_full().bg(rgb(INK))));
+
+        flow()
+            .relative()
+            .size_full()
+            .bg(rgb(NIGHT))
+            .font_family(ROOT)
+            .on_action(cx.listener(|portal, _: &super::ClosePresentation, _, cx| {
+                portal.mobile_menu = None;
+                cx.notify();
+            }))
+            .child(reflow::mobile_header(width, logo, hamburger))
+            .child(
+                div()
+                    .id("horizon-scroll")
+                    .min_h(px(0.))
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .child(body),
+            )
+            .when_some(self.mobile_menu, |el, menu| {
+                let dismiss = div()
+                    .id("operations-menu-dismiss")
+                    .absolute()
+                    .inset_0()
+                    .top(px(reflow::HEADER_HEIGHT))
+                    .bg(rgba(0x030c1455))
+                    .occlude()
+                    .on_click(cx.listener(move |portal, _, _, cx| portal.toggle_menu(menu, cx)));
+                let overlay = match menu {
+                    MobileMenu::Tools => {
+                        let operations = self.page == Page::Operations;
+                        let rail = if operations {
+                            reflow::rail()
+                        } else if self.page == Page::Home {
+                            welcome::rail(cx)
+                        } else {
+                            toolbar(cx)
+                        };
+                        div()
+                            .id("operations-tools-overlay")
+                            .absolute()
+                            .left(px(14.))
+                            .top(px(reflow::LOGO_TOP))
+                            .bottom(px(0.))
+                            .w(px(56.))
+                            .max_h(px(403.))
+                            .overflow_y_scroll()
+                            .occlude()
+                            .child(div().relative().child(rail).child(control(
+                                div().absolute().inset_0().h(px(if operations {
+                                    56.
+                                } else {
+                                    40.
+                                })),
+                                "operations-tools-close",
+                                "Close tools",
+                                cx.listener(|portal, _, _, cx| {
+                                    portal.toggle_menu(MobileMenu::Tools, cx)
+                                }),
+                            )))
+                            .into_any_element()
+                    }
+                    MobileMenu::Navigation => div()
+                        .id("operations-nav-overlay")
+                        .absolute()
+                        .right(px(14.))
+                        .top(px(reflow::HEADER_HEIGHT))
+                        .bottom(px(0.))
+                        .max_h(px(326.))
+                        .w(px(224.))
+                        .overflow_y_scroll()
+                        .occlude()
+                        .rounded_lg()
+                        .bg(rgb(0x111e26))
+                        .border_1()
+                        .border_color(rgb(EDGE))
+                        .child(flow().p_2().gap_1().children(Page::NAV.map(|page| {
+                            let active = page == self.page;
+                            control(
+                                div()
+                                    .h(px(40.))
+                                    .px_3()
+                                    .flex()
+                                    .items_center()
+                                    .rounded_md()
+                                    .when(active, |el| {
+                                        el.bg(rgba(0x67e8f91a)).border_l_2().border_color(rgb(CYAN))
+                                    }),
+                                ElementId::Name(format!("operations-nav-{}", page.label()).into()),
+                                page.label(),
+                                navigate(page, cx),
+                            )
+                            .child(text(
+                                page.label(),
+                                17.,
+                                if active { CYAN } else { INK },
+                            ))
+                        })))
+                        .into_any_element(),
+                };
+                el.child(dismiss).child(overlay)
+            })
+    }
+
     pub(super) fn render_horizon(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let width = f32::from(window.viewport_size().width);
+        if self.page == Page::Operations {
+            let detail = self
+                .detail
+                .map(|detail| detail_card(detail, &self.operation, cx));
+            return flow()
+                .w_full()
+                .bg(rgb(NIGHT))
+                .font_family(ROOT)
+                .child(welcome::operations(width, detail, cx));
+        }
+        if self.page == Page::Home {
+            return self.welcome(width, cx);
+        }
         let cols = columns(width);
-        let rail = width >= 840.;
-        let wide = cols == 3;
-        let gutter = if wide {
-            (width * 0.05).min(78.)
-        } else if rail {
-            60.
-        } else {
-            14.
-        };
-        let state = &self.dynamic_lab.horizon;
+        let rail = width >= reflow::MOBILE_WIDTH;
+        let (left, right) = reflow::gutters(width.min(1920.));
+        let available = width.min(1920.) - left - right;
+        let state = self;
         let heading = row()
             .flex_wrap()
             .justify_between()
@@ -268,18 +499,11 @@ impl Board {
                 row()
                     .flex_wrap()
                     .gap_3()
-                    .child(div().w(px(3.)).h(px(20.)).bg(rgb(CYAN)))
+                    .child(div().w(px(4.)).h(px(20.)).bg(rgb(CYAN)))
                     .child(title(
-                        if state.page == Page::Home {
-                            "WELCOME BACK, IRON_WOLVE"
-                        } else {
-                            state.page.label()
-                        },
-                        21.,
-                    ))
-                    .when(state.page == Page::Home, |el| {
-                        el.child(telemetry("MEMBER", INK))
-                    }),
+                        state.page.label(),
+                        if width < 420. { 22. } else { 28. },
+                    )),
             )
             .child(
                 row()
@@ -306,8 +530,7 @@ impl Board {
                     ),
             );
         let content = match state.page {
-            Page::Home => self.horizon_home(cols, cx),
-            Page::Operations => flow().child(self.horizon_operation(cx)),
+            Page::Home | Page::Operations => unreachable!("Penpot pages have their own layouts"),
             Page::Squadrons => flow().max_w(px(530.)).child(squadron(cx)),
             Page::Members => panel(CYAN).max_w(px(600.)).p_5().child(
                 flow()
@@ -317,7 +540,11 @@ impl Board {
                     .child(text(
                         format!(
                             "Upcoming signup: {}",
-                            if state.joined { MISSION } else { "None" }
+                            if state.joined {
+                                state.operation.title.as_str()
+                            } else {
+                                "None"
+                            }
                         ),
                         18.,
                         INK,
@@ -345,85 +572,74 @@ impl Board {
             .relative()
             .w_full()
             .min_w(px(0.))
+            .min_h_full()
             .bg(rgb(NIGHT))
             .font_family(ROOT)
             .text_color(rgb(INK))
             .text_size(px(17.))
             .line_height(px(21.))
+            .child(reflow::backdrop())
             .child(div().absolute().inset_0().child(grid_background()))
             .child(
                 div()
                     .relative()
-                    .max_w(px(1650.))
+                    .max_w(px(1920.))
                     .mx_auto()
                     .w_full()
-                    .px(px(gutter))
-                    .pt_2()
+                    .pl(px(left))
+                    .pr(px(right))
                     .pb_6()
-                    .child(hud(true))
-                    .child(header(state.page, wide, cx))
+                    .when(rail, |el| {
+                        el.child(welcome::masthead(state.page, available, cx))
+                    })
                     .child(
                         flow()
                             .min_w(px(0.))
-                            .pt_5()
-                            .gap_4()
+                            .pt(px(if rail { 24. } else { 16. }))
+                            .gap_6()
                             .child(heading)
-                            .when_some(state.detail, |el, detail| el.child(detail_card(detail, cx)))
-                            .child(content)
-                            .when(!rail, |el| el.child(toolbar(false, cx))),
+                            .when_some(state.detail, |el, detail| {
+                                el.child(detail_card(detail, &state.operation, cx))
+                            })
+                            .child(content),
                     )
-                    .child(div().pt_4().child(hud(false)))
+                    .child(div().pt_5().child(footer()))
                     .when(rail, |el| {
                         el.child(
                             div()
                                 .absolute()
-                                .left(px(9.))
-                                .top(px(217.))
-                                .child(toolbar(true, cx)),
+                                .left(px(12.))
+                                .top(px(338.5))
+                                .child(toolbar(cx)),
                         )
                     }),
             )
     }
 
-    fn horizon_home(&self, cols: usize, cx: &mut Context<Self>) -> Div {
+    fn horizon_home(&self, width: f32, cx: &mut Context<Self>) -> Div {
+        let layout = welcome::Layout::new(width);
+        let squad = welcome::squad(layout.squad, cx);
+        let contracts = welcome::priority(layout.contracts, cx);
         let ops = flow()
-            .flex_1()
+            .w(px(layout.main))
             .min_w(px(0.))
-            .gap_5()
+            .gap_6()
             .child(self.horizon_operation(cx))
-            .child(bulletin(cols > 1, cx));
-        if cols == 1 {
-            return flow()
-                .gap_6()
-                .child(ops)
-                .child(squadron(cx))
-                .child(contracts(cx));
-        }
-        let squad = squadron(cx);
-        if cols == 2 {
-            flow()
-                .gap_5()
-                .child(
-                    div()
-                        .flex()
-                        .gap_5()
-                        .child(ops)
-                        .child(squad.w(px(230.)).flex_none()),
-                )
-                .child(contracts(cx))
-        } else {
-            div()
-                .flex()
-                .items_stretch()
-                .gap(px(GRID_GAP))
-                .child(ops.flex_grow(50.))
-                .child(squad.flex_1().flex_grow(20.).min_w(px(0.)))
-                .child(contracts(cx).flex_1().flex_grow(26.).min_w(px(0.)))
-        }
+            .child(welcome::news(layout.main, cx));
+        div()
+            .flex()
+            .flex_wrap()
+            .items_start()
+            .gap(px(GRID_GAP))
+            .child(ops)
+            .child(squad)
+            .child(contracts)
     }
 
     fn horizon_operation(&self, cx: &mut Context<Self>) -> Div {
-        let (count, action) = self.dynamic_lab.horizon.signup();
+        let (count, action) = self.signup();
+        let card = welcome::operation_card();
+        let fields = card.parts()[2].parts();
         flow()
             .gap_2()
             .child(section(
@@ -434,104 +650,115 @@ impl Board {
                 cx,
             ))
             .child(
-                panel(CYAN)
-                    .relative()
-                    .rounded_lg()
+                card.panel()
                     .overflow_hidden()
-                    .child(
-                        image!("hangar.jpg", Jpeg)
-                            .absolute()
-                            .inset_0()
-                            .size_full()
-                            .object_fit(ObjectFit::Cover),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .bg(gradient(90., 0x102e3caa, 0x17232569)),
-                    )
+                    .child(card.parts()[0].artwork(12.))
+                    .child(card.parts()[1].artwork(12.))
                     .child(
                         flow()
                             .relative()
-                            .min_h(px(HERO_HEIGHT))
-                            .p_5()
+                            .min_h(px(card.height()))
+                            .p_6()
                             .justify_between()
                             .child(
                                 flow()
-                                    .gap_1()
-                                    .child(text(
-                                        if count == 11 {
-                                            "Joined · local demo"
-                                        } else {
-                                            "Open for signup"
-                                        },
-                                        13.,
-                                        INK,
-                                    ))
-                                    .child(telemetry("OPERATION · HORIZON", CYAN))
-                                    .child(title(MISSION, 25.))
-                                    .child(text(
-                                        "Wed 23 Dec · 17:00 · Stanton › Seraphim Station",
-                                        13.,
-                                        INK,
-                                    )),
+                                    .child(
+                                        row()
+                                            .flex_wrap()
+                                            .child(fields[0].parts()[0].piece())
+                                            .child(if self.joined {
+                                                text("Joined", 14., MINT)
+                                            } else {
+                                                fields[0].parts()[1].piece()
+                                            }),
+                                    )
+                                    .child(fields[1].caption().mt_2())
+                                    .child(
+                                        title(self.operation.title.clone(), 30.)
+                                            .text_color(rgb(0xffffff)),
+                                    )
+                                    .child(text(self.operation.schedule.clone(), 14., INK)),
                             )
                             .child(
                                 flow()
                                     .mt_5()
-                                    .gap_2()
+                                    .gap_3()
                                     .child(
                                         row()
                                             .items_end()
                                             .flex_wrap()
-                                            .gap_4()
+                                            .gap_8()
                                             .child(
-                                                flow()
-                                                    .child(telemetry("T-MINUS", CYAN))
-                                                    .child(title("2d 22:14:49", 29.)),
+                                                flow().child(telemetry("T-MINUS", INK)).child(
+                                                    title(self.operation.countdown.clone(), 36.)
+                                                        .text_color(rgb(0xffffff)),
+                                                ),
                                             )
+                                            .child(flow().child(telemetry("LEADER", INK)).child(
+                                                text(self.operation.leader.clone(), 18., INK),
+                                            ))
                                             .child(
                                                 flow()
-                                                    .child(telemetry("LEADER", CYAN))
-                                                    .child(title("Saloon", 17.)),
-                                            )
-                                            .child(
-                                                flow()
-                                                    .w(px(152.))
+                                                    .w(px(208.))
                                                     .max_w_full()
                                                     .child(
                                                         row()
                                                             .justify_between()
                                                             .child(text(
-                                                                format!("{count} / 50"),
+                                                                format!(
+                                                                    "{count} / {}",
+                                                                    self.operation.capacity
+                                                                ),
                                                                 13.,
                                                                 INK,
                                                             ))
                                                             .child(text(
-                                                                format!("{}%", count * 2),
+                                                                format!(
+                                                                    "{}%",
+                                                                    u16::from(count) * 100
+                                                                        / u16::from(
+                                                                            self.operation
+                                                                                .capacity
+                                                                                .max(1)
+                                                                        )
+                                                                ),
                                                                 13.,
                                                                 INK,
                                                             )),
                                                     )
-                                                    .child(segments(count, 50, INK)),
+                                                    .child(segments(
+                                                        count.min(self.operation.capacity),
+                                                        self.operation.capacity.max(1),
+                                                        INK,
+                                                    )),
                                             ),
                                     )
                                     .child(
                                         row()
                                             .flex_wrap()
                                             .gap_2()
-                                            .child(button(
-                                                "horizon-signup",
-                                                action,
-                                                true,
-                                                cx.listener(|board, _, _, cx| {
-                                                    let portal = &mut board.dynamic_lab.horizon;
-                                                    portal.joined = !portal.joined;
-                                                    cx.notify();
-                                                }),
-                                            ))
-                                            .child(details(
+                                            .child(
+                                                control(
+                                                    fields[5].parts()[0]
+                                                        .panel()
+                                                        .w(px(78.))
+                                                        .h(px(34.))
+                                                        .items_center()
+                                                        .justify_center(),
+                                                    "horizon-signup",
+                                                    action,
+                                                    cx.listener(|portal, _, _, cx| {
+                                                        portal.joined = !portal.joined;
+                                                        cx.notify();
+                                                    }),
+                                                )
+                                                .child(
+                                                    text(action, 16., NIGHT)
+                                                        .font_weight(FontWeight::SEMIBOLD),
+                                                ),
+                                            )
+                                            .child(detail_control(
+                                                fields[5].parts()[1].piece(),
                                                 "horizon-operation-detail",
                                                 "DETAILS",
                                                 Detail::Operation,
@@ -544,164 +771,38 @@ impl Board {
     }
 }
 
-fn header(active: Page, wide: bool, cx: &mut Context<Board>) -> Div {
-    row()
-        .flex_wrap()
-        .justify_between()
-        .gap_3()
-        .min_h(px(65.))
-        .child(
-            row()
-                .gap_3()
-                .child(symbol(48.))
-                .child(div().h(px(42.)).w(px(1.)).bg(rgb(EDGE)))
-                .child(
-                    flow()
-                        .gap_1()
-                        .child(
-                            image!("wordmark.png", Png)
-                                .w(px(176.))
-                                .h(px(33.))
-                                .object_fit(ObjectFit::Contain),
-                        )
-                        .child(telemetry(
-                            "PORTAL.OS  |  mobiGlas link · v4.0.1 · Sec A-12",
-                            CYAN,
-                        )),
-                ),
-        )
-        .child(
-            row()
-                .relative()
-                .flex_wrap()
-                .justify_center()
-                .gap_2()
-                .px(px(if wide { 38. } else { 0. }))
-                .py_2()
-                .when(wide, |el| {
-                    el.child(div().absolute().inset_0().child(nav_frame()))
-                })
-                .children(Page::NAV.into_iter().enumerate().map(|(i, page)| {
-                    link(
-                        key(format!("horizon-nav-{i}")),
-                        page.label(),
-                        page,
-                        page == active,
-                        cx,
-                    )
-                    .when(page != Page::Apps, |el| {
-                        el.relative()
-                            .rounded_none()
-                            .border_0()
-                            .bg(rgba(if page == active { 0x84e6ff29 } else { 0 }))
-                            .text_color(rgb(INK))
-                            .when(page == active, |el| {
-                                el.child(
-                                    div()
-                                        .absolute()
-                                        .bottom(px(-6.))
-                                        .left_2()
-                                        .right_2()
-                                        .h(px(2.))
-                                        .bg(rgb(CYAN)),
-                                )
-                            })
-                            .when(page == Page::Contracts && wide, |el| {
-                                el.child(
-                                    telemetry("NEW", NIGHT)
-                                        .absolute()
-                                        .top(px(-5.))
-                                        .right_0()
-                                        .px_1()
-                                        .bg(rgb(CYAN)),
-                                )
-                            })
-                    })
-                })),
-        )
-        .child(
-            row()
-                .gap_2()
-                .child(icon_details(
-                    "horizon-notices",
-                    "Notices",
-                    Icon::Bell,
-                    Detail::Notice,
-                    cx,
-                ))
-                .child(icon_details(
-                    "horizon-header-settings",
-                    "Settings",
-                    Icon::Settings,
-                    Detail::Settings,
-                    cx,
-                ))
-                .child(div().w(px(1.)).h(px(27.)).bg(rgb(EDGE)))
-                .child(
-                    flow()
-                        .items_end()
-                        .child(telemetry("SIGNED-IN AS:", MUTED))
-                        .child(
-                            row()
-                                .child(telemetry("MEMBER", CYAN))
-                                .child(title("IRON_WOLVE", 16.)),
-                        ),
-                )
-                .child(
-                    div()
-                        .relative()
-                        .size(px(32.))
-                        .rounded_sm()
-                        .bg(rgb(INK))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(Icon::User.render(NIGHT))
-                        .child(
-                            div()
-                                .absolute()
-                                .bottom_0()
-                                .right_0()
-                                .size(px(6.))
-                                .rounded_full()
-                                .bg(rgb(MINT)),
-                        ),
-                ),
-        )
-}
-
-fn toolbar(vertical: bool, cx: &mut Context<Board>) -> Div {
+fn toolbar(cx: &mut Context<Portal>) -> Div {
     div()
         .relative()
         .rounded_xl()
         .border_1()
         .border_color(rgb(EDGE))
-        .bg(rgb(0x0e1b2a))
+        .bg(rgb(0x111e26))
         .p_1()
         .flex_none()
-        .when(vertical, |el| {
-            el.w(px(46.)).child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left(px(13.))
-                    .w(px(18.))
-                    .h(px(2.))
-                    .bg(rgb(CYAN)),
-            )
-        })
+        .w(px(56.))
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .left(px(15.))
+                .w(px(24.))
+                .h(px(2.))
+                .bg(rgb(CYAN)),
+        )
         .child(
             div()
                 .flex()
-                .flex_wrap()
                 .items_center()
                 .justify_center()
-                .gap_1()
                 .max_w_full()
-                .when(vertical, |el| el.flex_col().gap_2().py_1())
-                .child(symbol(30.))
+                .flex_col()
+                .gap_3()
+                .py_2()
+                .child(reflow::rail_logo())
                 .child(
                     icon_details("horizon-comms", "Comms", Icon::Mic, Detail::Comms, cx)
+                        .size(px(40.))
                         .rounded_full()
                         .bg(rgb(0x366987)),
                 )
@@ -752,7 +853,7 @@ fn toolbar(vertical: bool, cx: &mut Context<Board>) -> Div {
         )
 }
 
-fn bulletin(wide: bool, cx: &mut Context<Board>) -> Div {
+fn bulletin(wide: bool, cx: &mut Context<Portal>) -> Div {
     let pinned = panel(ROSE)
         .p_4()
         .flex_1()
@@ -823,6 +924,7 @@ fn bulletin(wide: bool, cx: &mut Context<Board>) -> Div {
                 .flex()
                 .gap_3()
                 .bg(rgb(TRAY))
+                .rounded_xl()
                 .p_3()
                 .when(!wide, |el| el.flex_col())
                 .child(pinned)
@@ -869,7 +971,7 @@ fn notice(kind: &str, age: &str, heading: &str, author: &str, color: u32) -> Div
     )
 }
 
-fn squadron(cx: &mut Context<Board>) -> Div {
+fn squadron(cx: &mut Context<Portal>) -> Div {
     flow()
         .gap_2()
         .child(section(
@@ -881,7 +983,7 @@ fn squadron(cx: &mut Context<Board>) -> Div {
         ))
         .child(
             panel(CYAN)
-                .rounded_lg()
+                .rounded_xl()
                 .flex_1()
                 .overflow_hidden()
                 .child(
@@ -964,7 +1066,7 @@ fn squadron(cx: &mut Context<Board>) -> Div {
         )
 }
 
-fn contracts(cx: &mut Context<Board>) -> Div {
+fn contracts(cx: &mut Context<Portal>) -> Div {
     flow()
         .gap_2()
         .child(section(
@@ -974,51 +1076,58 @@ fn contracts(cx: &mut Context<Board>) -> Div {
             Page::Contracts,
             cx,
         ))
-        .child(flow().gap_2().bg(rgb(TRAY)).flex_1().p_3().children(
-            CONTRACTS.iter().enumerate().map(|(index, c)| {
-                detail_control(
-                    panel(c.color).px_3().py_2().flex_1(),
-                    key(format!("horizon-contract-{index}")),
-                    c.title,
-                    Detail::Contract(index),
-                    cx,
-                )
-                .child(
-                    flow()
-                        .gap_1()
-                        .child(
-                            row()
-                                .justify_between()
-                                .flex_wrap()
-                                .gap_1()
-                                .child(telemetry(c.urgency, c.color))
-                                .child(telemetry(format!("{} · EXPIRES {}", c.code, c.due), MUTED)),
-                        )
-                        .child(title(c.title, 17.))
-                        .child(text(c.kind, 12., MUTED))
-                        .child(
-                            row()
-                                .flex_wrap()
-                                .justify_between()
-                                .child(title(c.reward, 16.))
-                                .child(text(
-                                    format!("{} / {} contributors", c.filled, c.capacity),
-                                    12.,
-                                    MUTED,
-                                )),
-                        )
-                        .child(segments(c.filled, c.capacity, c.color)),
-                )
-            }),
-        ))
+        .child(
+            flow()
+                .gap_3()
+                .bg(rgb(TRAY))
+                .rounded_xl()
+                .flex_1()
+                .p_3()
+                .children(CONTRACTS.iter().enumerate().map(|(index, c)| {
+                    detail_control(
+                        panel(c.color).px_3().py_2().flex_1(),
+                        key(format!("horizon-contract-{index}")),
+                        c.title,
+                        Detail::Contract(index),
+                        cx,
+                    )
+                    .whitespace_normal()
+                    .child(
+                        flow()
+                            .gap_1()
+                            .child(
+                                row()
+                                    .justify_between()
+                                    .flex_wrap()
+                                    .gap_1()
+                                    .child(telemetry(c.urgency, c.color))
+                                    .child(telemetry(
+                                        format!("{} · EXPIRES {}", c.code, c.due),
+                                        MUTED,
+                                    )),
+                            )
+                            .child(title(c.title, 20.).font_weight(FontWeight::SEMIBOLD))
+                            .child(text(c.kind, 14., MUTED))
+                            .child(
+                                row()
+                                    .flex_wrap()
+                                    .justify_between()
+                                    .child(title(c.reward, 16.))
+                                    .child(text(
+                                        format!("{} / {} contributors", c.filled, c.capacity),
+                                        12.,
+                                        MUTED,
+                                    )),
+                            )
+                            .child(segments(c.filled, c.capacity, c.color)),
+                    )
+                })),
+        )
 }
 
-fn detail_card(detail: Detail, cx: &mut Context<Board>) -> Div {
+fn detail_card(detail: Detail, operation: &Operation, cx: &mut Context<Portal>) -> Div {
     let (heading, body) = match detail {
-        Detail::Operation => (
-            MISSION,
-            "Wed 23 Dec · 17:00 · Seraphim Station · Leader: Saloon",
-        ),
+        Detail::Operation => (operation.title.as_str(), operation.summary.as_str()),
         Detail::Notice => (BULLETIN, BULLETIN_BODY),
         Detail::Squad => (SQUAD, SQUAD_DESCRIPTION),
         Detail::Contract(index) => (CONTRACTS[index].title, CONTRACTS[index].kind),
@@ -1047,8 +1156,8 @@ fn detail_card(detail: Detail, cx: &mut Context<Board>) -> Div {
                     flow()
                         .min_w(px(0.))
                         .gap_2()
-                        .child(title(heading, 24.))
-                        .child(text(body, 17., MUTED)),
+                        .child(title(heading.to_owned(), 24.))
+                        .child(text(body.to_owned(), 17., MUTED)),
                 )
                 .child(
                     row()
@@ -1066,7 +1175,7 @@ fn detail_card(detail: Detail, cx: &mut Context<Board>) -> Div {
                             "CLOSE",
                             false,
                             cx.listener(|board, _, _, cx| {
-                                board.dynamic_lab.horizon.detail = None;
+                                board.detail = None;
                                 cx.notify();
                             }),
                         )),
@@ -1107,13 +1216,14 @@ fn title(value: impl Into<SharedString>, size: f32) -> Div {
 }
 
 fn telemetry(value: impl Into<SharedString>, color: u32) -> Div {
-    text(value, 9., color).font_family(MONO)
+    text(value, 10., color).font_family(MONO)
 }
 
 fn panel(accent: u32) -> Div {
     div()
+        .rounded_xl()
         .border_1()
-        .border_l(px(3.))
+        .border_l(px(5.))
         .border_color(rgba((accent << 8) | 0x70))
         .bg(gradient(90., tinted_card(accent), (CARD << 8) | 0xff))
 }
@@ -1123,7 +1233,7 @@ fn tinted_card(accent: u32) -> u32 {
     [16, 8, 0].into_iter().fold(0, |rgba, shift| {
         let base = (CARD >> shift) & 255;
         let tint = (accent >> shift) & 255;
-        (rgba << 8) | ((base * 94 + tint * 6) / 100)
+        (rgba << 8) | ((base * 86 + tint * 14) / 100)
     }) << 8
         | 0xff
 }
@@ -1155,7 +1265,7 @@ fn section(
     all: &'static str,
     id: &'static str,
     page: Page,
-    cx: &mut Context<Board>,
+    cx: &mut Context<Portal>,
 ) -> Div {
     row()
         .flex_wrap()
@@ -1165,7 +1275,7 @@ fn section(
         .child(
             link(id, all, page, false, cx)
                 .font_family(MONO)
-                .text_size(px(9.))
+                .text_size(px(10.))
                 .line_height(px(12.))
                 .rounded_none()
                 .border_0()
@@ -1176,26 +1286,17 @@ fn section(
         )
 }
 
-fn hud(top: bool) -> Div {
-    let labels = if top {
-        ["SYS.NODE ST-6323-DU", "·   ||||", "UTC 18:45  |  STANTON"]
-    } else {
-        [
-            "USER LOG APFN-7912 / ADDR 0XE18CB4E",
-            "UPLINK 84%",
-            "CARRIER |||  /  NODE ST-63.2FN",
-        ]
-    };
+fn footer() -> Div {
     row()
         .flex_wrap()
         .gap_2()
         .py_1()
-        .when(!top, |el| el.child(symbol(22.)))
-        .child(telemetry(labels[0], CYAN))
+        .child(symbol(22.))
+        .child(telemetry("USER LOG APFN-7912 / ADDR 0XE18CB4E", CYAN))
         .child(rule())
-        .child(telemetry(labels[1], if top { ROSE } else { CYAN }))
+        .child(telemetry("UPLINK 84%", CYAN))
         .child(rule())
-        .child(telemetry(labels[2], if top { MINT } else { MUTED }))
+        .child(telemetry("CARRIER |||  /  NODE ST-63.2FN", MUTED))
 }
 
 fn key(value: String) -> ElementId {
@@ -1246,7 +1347,7 @@ fn icon_link(
     icon: Icon,
     page: Page,
     show_label: bool,
-    cx: &Context<Board>,
+    cx: &Context<Portal>,
 ) -> Stateful<Div> {
     control(
         row()
@@ -1268,7 +1369,7 @@ fn icon_details(
     label: &'static str,
     icon: Icon,
     detail: Detail,
-    cx: &Context<Board>,
+    cx: &Context<Portal>,
 ) -> Stateful<Div> {
     detail_control(
         div()
@@ -1289,10 +1390,10 @@ fn icon_details(
 
 fn navigate(
     page: Page,
-    cx: &Context<Board>,
+    cx: &Context<Portal>,
 ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
     cx.listener(move |board, _, _, cx| {
-        board.dynamic_lab.horizon.open(page);
+        board.open(page);
         board.scroll.set_offset(point(px(0.), px(0.)));
         cx.notify();
     })
@@ -1303,7 +1404,7 @@ fn link(
     label: &'static str,
     page: Page,
     active: bool,
-    cx: &mut Context<Board>,
+    cx: &mut Context<Portal>,
 ) -> Stateful<Div> {
     button(id, label, active, navigate(page, cx))
 }
@@ -1312,7 +1413,7 @@ fn details(
     id: impl Into<ElementId>,
     label: &'static str,
     detail: Detail,
-    cx: &mut Context<Board>,
+    cx: &mut Context<Portal>,
 ) -> Stateful<Div> {
     button(id, label, false, reveal(detail, cx))
 }
@@ -1322,18 +1423,18 @@ fn detail_control(
     id: impl Into<ElementId>,
     label: &'static str,
     detail: Detail,
-    cx: &Context<Board>,
+    cx: &Context<Portal>,
 ) -> Stateful<Div> {
     control(base, id, label, reveal(detail, cx))
 }
 
 fn reveal(
     detail: Detail,
-    cx: &Context<Board>,
+    cx: &Context<Portal>,
 ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
     cx.listener(move |board, _, _, cx| {
-        let state = &mut board.dynamic_lab.horizon;
-        state.detail = (state.detail != Some(detail)).then_some(detail);
+        board.detail = (board.detail != Some(detail)).then_some(detail);
+        board.mobile_menu = None;
         board.scroll.set_offset(point(px(0.), px(0.)));
         cx.notify();
     })
@@ -1362,33 +1463,10 @@ fn gradient(angle: f32, first: u32, last: u32) -> gpui::Background {
     )
 }
 
-fn nav_frame() -> impl IntoElement {
-    canvas(
-        |_, _, _| (),
-        |bounds, (), window, _| {
-            let w = f32::from(bounds.size.width);
-            let h = f32::from(bounds.size.height);
-            let mut path = gpui::PathBuilder::stroke(px(1.));
-            let at = |x, y| bounds.origin + point(px(x), px(y));
-            path.move_to(at(0., h - 1.));
-            path.line_to(at(26., 0.));
-            path.move_to(at(26., h - 1.));
-            path.line_to(at(w - 26., h - 1.));
-            path.move_to(at(w - 26., 0.));
-            path.line_to(at(w, h - 1.));
-            if let Ok(path) = path.build() {
-                window.paint_path(path, rgb(EDGE));
-            }
-        },
-    )
-    .size_full()
-}
-
 fn grid_background() -> impl IntoElement {
     canvas(
         |_, _, _| (),
         |bounds, (), window, _| {
-            window.paint_quad(fill(bounds, gradient(180., 0x09151eff, 0x0c1c28ff)));
             let w = f32::from(bounds.size.width);
             let h = f32::from(bounds.size.height);
             let line = rgba(0x94c8e60a);

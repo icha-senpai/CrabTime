@@ -123,6 +123,7 @@ fn main() {
                 diagnostics_folder,
                 picture_picker: None,
                 schema_editor: None,
+                popup: None,
             },
         );
     });

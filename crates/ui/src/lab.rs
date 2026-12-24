@@ -1,27 +1,46 @@
-use crate::{Board, CRAB_MARK, DATABASE, Route};
-use crabtime_domain::lab::{Action, Interface, KIT_VERSION, Theme, Tone, example};
-use crabtime_stdb_client::{LabUpdate, LabWrite, LabWriteError, NativeUpdate, WorkbenchUpdate};
-use gpui::{App, Context, Div, KeyBinding, Window, actions, div, point, prelude::*, px, rgb, svg};
-use std::collections::VecDeque;
+use crate::{
+    CRAB_MARK, DATABASE, Navigate, Route,
+    blog::TextField,
+    session::{Connection, SandboxRows},
+};
+use crabtime_domain::lab::{
+    Action, Component, Interface, KIT_VERSION, OpenAs, Theme, Tone, example,
+};
+use crabtime_stdb_client::{
+    LabUpdate, LabWrite, LabWriteError, NativeUpdate, SharedUpdate, WorkbenchUpdate,
+};
+use gpui::{
+    App, Context, Div, Entity, EventEmitter, KeyBinding, ScrollHandle, Window, actions, div, point,
+    prelude::*, px, rgb, svg,
+};
+use std::{collections::VecDeque, path::PathBuf};
 
 mod appearance;
+pub mod detached;
 pub(crate) mod horizon;
+mod horizon_operations;
 mod kit;
 mod render;
+mod sandbox;
 mod shared;
 mod workbench;
 use kit::Tokens;
 use render::{
-    Condition, NativeProjection, Projection, RecordCommand, Renderer, Surface, ViewState,
+    Condition, Intent, Intents, LayoutData, LayoutMode, NativeProjection, Opened, Projection,
+    RecordCommand, Surface, ViewState,
 };
 use workbench::Workbench;
 
-actions!(crabtime_lab, [NextControl, PreviousControl]);
+actions!(
+    crabtime_lab,
+    [NextControl, PreviousControl, ClosePresentation]
+);
 
 pub(crate) fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("tab", NextControl, Some("CrabTimeLab")),
         KeyBinding::new("shift-tab", PreviousControl, Some("CrabTimeLab")),
+        KeyBinding::new("escape", ClosePresentation, Some("CrabTimeLab")),
     ]);
 }
 
@@ -57,7 +76,6 @@ pub(crate) struct DynamicLab {
     published_view: ViewState,
     workbench: Workbench,
     pub(crate) shared: shared::SharedBuilder,
-    horizon: horizon::Portal,
     projection: Projection,
     native: NativeProjection,
     workflow_ready: bool,
@@ -224,6 +242,27 @@ impl DynamicLab {
         }
     }
 
+    fn definition(&self, surface: Surface) -> Option<&Interface> {
+        match surface {
+            Surface::Live(revision) => self
+                .displayed
+                .as_ref()
+                .filter(|(shown, _)| *shown == revision)
+                .map(|(_, interface)| interface),
+            Surface::Shared => self.shared.definition(),
+            _ => self.workbench.definition(surface),
+        }
+    }
+
+    fn view(&self, surface: Surface) -> &ViewState {
+        match surface {
+            Surface::Live(_) => &self.published_view,
+            Surface::Draft => &self.workbench.preview_view,
+            Surface::Gallery => &self.workbench.gallery_view,
+            Surface::Shared => &self.shared.preview,
+        }
+    }
+
     fn writable(&self, journal_live: bool) -> bool {
         self.layout_write_block(journal_live).is_none()
     }
@@ -250,7 +289,328 @@ impl DynamicLab {
     }
 }
 
-impl Board {
+pub(super) struct Lab {
+    connection: Connection,
+    dynamic_lab: DynamicLab,
+    horizon: Entity<horizon::Portal>,
+    sandbox: Entity<sandbox::Sandbox>,
+    lab_label: Entity<TextField>,
+    shared_text: Entity<TextField>,
+    scroll: ScrollHandle,
+    schema_editor: Option<fn()>,
+    popup: Option<detached::PopupHost>,
+}
+
+impl EventEmitter<Navigate> for Lab {}
+
+impl Render for Lab {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.render_lab_shell(window, cx)
+    }
+}
+
+impl Lab {
+    fn layout_data(&self, surface: Surface) -> Option<LayoutData<'_>> {
+        let lab = &self.dynamic_lab;
+        match surface {
+            Surface::Live(revision) => Some(LayoutData {
+                interface: lab.definition(surface)?,
+                projection: &lab.projection,
+                native: &lab.native,
+                mode: LayoutMode {
+                    surface,
+                    skin: lab.appearance.tokens(),
+                    condition: if lab.workflow_ready {
+                        Condition::Normal
+                    } else {
+                        Condition::Offline
+                    },
+                    can_operate: revision == lab.revision
+                        && lab.operable(self.connection.live)
+                        && !lab.appearance.previewing(),
+                    can_counter: revision == lab.revision
+                        && lab.writable(self.connection.live)
+                        && !lab.appearance.previewing(),
+                    simulate: false,
+                    counter: lab.counter,
+                    confirmation: lab.confirmation,
+                },
+            }),
+            Surface::Shared => lab.shared.layout_data(lab),
+            _ => lab.workbench.layout_data(lab, surface),
+        }
+    }
+
+    fn active_surface(&self) -> Option<Surface> {
+        Some(match self.dynamic_lab.tab {
+            Tab::Published => Surface::Live(self.dynamic_lab.displayed.as_ref()?.0),
+            Tab::Compose => Surface::Draft,
+            Tab::Gallery => Surface::Gallery,
+            Tab::Shared => Surface::Shared,
+            Tab::Original | Tab::Horizon => return None,
+        })
+    }
+
+    fn layout_intents(cx: &Context<Self>) -> Intents {
+        let lab = cx.entity().downgrade();
+        Intents::new(move |surface, intent, _, cx| {
+            let _ = lab.update(cx, |lab, cx| lab.layout_intent(surface, intent, cx));
+        })
+    }
+
+    fn layout_intent(&mut self, surface: Surface, intent: Intent, cx: &mut Context<Self>) {
+        match intent {
+            Intent::Navigate(target) => {
+                if self
+                    .dynamic_lab
+                    .definition(surface)
+                    .is_some_and(|interface| {
+                        interface.chrome.screen_tabs && interface.screen(target).is_some()
+                    })
+                {
+                    let origin = self.dynamic_lab.view(surface).screen;
+                    if let Some(origin) = origin
+                        && let Some(view) = self.dynamic_lab.view_mut(surface)
+                    {
+                        view.carry_selection(origin, target);
+                    }
+                    self.navigate_lab_preview(surface, target, cx);
+                }
+            }
+            Intent::Filter {
+                screen,
+                source,
+                filter,
+            } => {
+                if let Some(sample) = self.dynamic_lab.workbench.sample_mut(surface) {
+                    sample.confirmation = None;
+                }
+                if let Some(view) = self.dynamic_lab.view_mut(surface) {
+                    view.filter(screen, source, filter);
+                }
+            }
+            Intent::Select {
+                screen,
+                source,
+                record,
+            } => {
+                if let Some(sample) = self.dynamic_lab.workbench.sample_mut(surface) {
+                    sample.confirmation = None;
+                }
+                if let Some(view) = self.dynamic_lab.view_mut(surface) {
+                    view.select(screen, source, record);
+                }
+            }
+            Intent::Activate {
+                screen,
+                node,
+                action,
+                record,
+            } => {
+                let Some(interface) = self.dynamic_lab.definition(surface) else {
+                    return;
+                };
+                if !interface.screen(screen).is_some_and(|screen| {
+                    screen.sections.iter().flat_map(|section| &section.nodes).any(|candidate| {
+                        candidate.id == node && matches!(candidate.component, Component::Button { action: existing, .. } if existing == action)
+                    })
+                }) {
+                    return; // A detached or queued intent may refer to an older definition.
+                }
+                if let Some((target, appearance)) = action.destination() {
+                    if interface.screen(target).is_none() {
+                        return;
+                    }
+                    let mode = appearance.resolve(cfg!(target_arch = "wasm32"));
+                    match mode {
+                        OpenAs::Page => {
+                            if let Some(view) = self.dynamic_lab.view_mut(surface) {
+                                view.carry_selection(screen, target);
+                            }
+                            self.navigate_lab_preview(surface, target, cx);
+                        }
+                        OpenAs::SeparateWindow => {
+                            self.open_layout_window(surface, screen, target, cx)
+                        }
+                        _ => {
+                            if let Some(view) = self.dynamic_lab.view_mut(surface) {
+                                view.open(Opened {
+                                    origin: (screen, node),
+                                    screen: target,
+                                    mode,
+                                });
+                            }
+                        }
+                    }
+                } else if let Surface::Live(revision) = surface {
+                    if matches!(action, Action::Increment | Action::Reset) {
+                        self.send_lab(revision, LabWrite::Invoke(node), cx);
+                    } else if let Some((record, record_revision)) = record {
+                        self.request_record(
+                            RecordCommand {
+                                surface,
+                                node,
+                                record,
+                                record_revision,
+                                action,
+                            },
+                            cx,
+                        );
+                    }
+                } else if let Some(sample) = self.dynamic_lab.workbench.sample_mut(surface) {
+                    if matches!(action, Action::Increment | Action::Reset) {
+                        sample.counter_action(action);
+                    } else if let Some((record, record_revision)) = record {
+                        let command = RecordCommand {
+                            surface,
+                            node,
+                            record,
+                            record_revision,
+                            action,
+                        };
+                        if action == Action::ApproveRequest {
+                            sample.confirmation = Some(command);
+                        } else {
+                            let error = sample.record_action(command).err();
+                            if let Some(view) = self.dynamic_lab.view_mut(surface) {
+                                view.issue = error.map(str::to_owned);
+                            }
+                        }
+                    }
+                }
+            }
+            Intent::Confirm(command) if self.dynamic_lab.confirmation == Some(command) => {
+                self.dynamic_lab.confirmation = None;
+                self.commit_record(command, cx);
+            }
+            Intent::Confirm(command) => {
+                if let Some(sample) = self.dynamic_lab.workbench.sample_mut(surface)
+                    && sample.confirmation == Some(command)
+                {
+                    sample.confirmation = None;
+                    let error = sample.record_action(command).err();
+                    if let Some(view) = self.dynamic_lab.view_mut(surface) {
+                        view.issue = error.map(str::to_owned);
+                    }
+                }
+            }
+            Intent::CancelConfirmation => match surface {
+                Surface::Live(_) => self.dynamic_lab.confirmation = None,
+                _ => {
+                    if let Some(sample) = self.dynamic_lab.workbench.sample_mut(surface) {
+                        sample.confirmation = None;
+                    }
+                }
+            },
+            Intent::Dismiss => {
+                if let Some(view) = self.dynamic_lab.view_mut(surface) {
+                    view.opened = None;
+                    view.issue = None;
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn new(
+        connection: Connection,
+        diagnostics_folder: Option<PathBuf>,
+        schema_editor: Option<fn()>,
+        popup: Option<detached::PopupHost>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let lab_label = cx.new(|cx| TextField::search("Enter a title or label…", cx));
+        cx.observe(&lab_label, |_, _, cx| cx.notify()).detach();
+        let shared_text = cx.new(|cx| TextField::search("Enter text…", cx));
+        cx.observe(&shared_text, |_, _, cx| cx.notify()).detach();
+        Self {
+            horizon: cx.new(|_| horizon::Portal::new(horizon::Operation::default())),
+            sandbox: cx.new(|cx| sandbox::Sandbox::new(connection.clone(), diagnostics_folder, cx)),
+            connection,
+            dynamic_lab: DynamicLab::default(),
+            lab_label,
+            shared_text,
+            scroll: ScrollHandle::new(),
+            schema_editor,
+            popup,
+        }
+    }
+
+    pub fn can_restart(&self, app: &App) -> bool {
+        self.sandbox.read(app).can_restart(app)
+            && self.dynamic_lab.pending.is_none()
+            && self.dynamic_lab.shared.can_restart()
+            && self.dynamic_lab.workbench.can_restart(
+                self.dynamic_lab
+                    .displayed
+                    .as_ref()
+                    .map(|(_, interface)| interface),
+            )
+    }
+
+    pub fn connected(&mut self, connection: Connection, lost: bool, cx: &mut Context<Self>) {
+        self.sandbox
+            .update(cx, |sandbox, cx| sandbox.connected(connection.clone(), cx));
+        self.connection = connection;
+        if lost {
+            self.dynamic_lab.connection_lost();
+        }
+        cx.notify();
+    }
+
+    pub fn observe_sandbox(&mut self, rows: SandboxRows, cx: &mut Context<Self>) {
+        self.sandbox
+            .update(cx, |sandbox, cx| sandbox.observe(rows, cx));
+    }
+
+    pub fn sandbox_finished(&mut self, result: Result<f64, String>, cx: &mut Context<Self>) {
+        self.sandbox
+            .update(cx, |sandbox, cx| sandbox.finished(result, cx));
+    }
+
+    pub fn workspace_finished(
+        &mut self,
+        attempt: u64,
+        result: Result<f64, LabWriteError>,
+        cx: &mut Context<Self>,
+    ) {
+        self.dynamic_lab.finished(attempt, result);
+        cx.notify();
+    }
+
+    pub fn shared_finished(
+        &mut self,
+        attempt: u64,
+        result: Result<(), LabWriteError>,
+        cx: &mut Context<Self>,
+    ) {
+        self.dynamic_lab.shared.finished(attempt, result);
+        cx.notify();
+    }
+
+    pub fn observe_workspace(
+        &mut self,
+        lab: Option<LabUpdate>,
+        workbench: Option<WorkbenchUpdate>,
+        native: Option<NativeUpdate>,
+        shared: Option<SharedUpdate>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(lab) = lab {
+            self.dynamic_lab.observe(lab);
+        }
+        if let Some(workbench) = workbench {
+            self.dynamic_lab.observe_workbench(workbench);
+        }
+        if let Some(native) = native {
+            self.dynamic_lab.observe_native(native);
+        }
+        if let Some(shared) = shared {
+            self.dynamic_lab.shared.observe(shared);
+        }
+        cx.notify();
+    }
+
     pub(crate) fn render_lab_shell(
         &self,
         window: &Window,
@@ -293,8 +653,8 @@ impl Board {
             .items_center()
             .gap_2()
             .child(kit.badge(
-                self.status,
-                if self.live {
+                self.connection.status,
+                if self.connection.live {
                     Tone::Success
                 } else {
                     Tone::Warning
@@ -304,7 +664,7 @@ impl Board {
                 "lab-back-to-journal",
                 "Journal",
                 false,
-                cx.listener(|board, _, _, cx| board.navigate(Route::Home, cx)),
+                cx.listener(|_, _, _, cx| cx.emit(Navigate(Route::Home))),
             ));
         let nav = if compact {
             div()
@@ -319,9 +679,15 @@ impl Board {
 
         div()
             .id("crabtime-lab")
+            .relative()
             .key_context("CrabTimeLab")
             .on_action(|_: &NextControl, window, cx| window.focus_next(cx))
             .on_action(|_: &PreviousControl, window, cx| window.focus_prev(cx))
+            .on_action(cx.listener(|lab, _: &ClosePresentation, _, cx| {
+                if let Some(surface) = lab.active_surface() {
+                    lab.layout_intent(surface, Intent::Dismiss, cx);
+                }
+            }))
             .size_full()
             .min_h(px(0.))
             .flex()
@@ -342,9 +708,10 @@ impl Board {
                     .id("lab-content")
                     .flex_1()
                     .min_h(px(0.))
-                    .when(!split_builder, |el| {
-                        el.overflow_y_scroll().track_scroll(&self.scroll)
-                    })
+                    .when(
+                        !split_builder && self.dynamic_lab.tab != Tab::Horizon,
+                        |el| el.overflow_y_scroll().track_scroll(&self.scroll),
+                    )
                     .when(split_builder, |el| el.overflow_hidden())
                     .when(self.dynamic_lab.tab != Tab::Horizon, |el| {
                         el.px(pad).py(px(if compact { 14. } else { 20. }))
@@ -352,6 +719,9 @@ impl Board {
                     .child(
                         div()
                             .w_full()
+                            .when(self.dynamic_lab.tab == Tab::Horizon, |el| {
+                                el.h_full().min_h(px(0.))
+                            })
                             .when(self.dynamic_lab.tab != Tab::Horizon, |el| {
                                 el.max_w(px(1400.))
                             })
@@ -360,14 +730,15 @@ impl Board {
                             .flex_col()
                             .gap_4()
                             .when(split_builder, |el| el.h_full().min_h(px(0.)))
-                            .when(
-                                !self.live
-                                    && !self.notice.is_empty()
-                                    && self.dynamic_lab.tab != Tab::Horizon,
-                                |el| el.child(kit.notice(self.notice.clone(), Tone::Warning)),
+                            .when_some(
+                                self.connection
+                                    .issue
+                                    .as_ref()
+                                    .filter(|_| self.dynamic_lab.tab != Tab::Horizon),
+                                |el, issue| el.child(kit.notice(issue.clone(), Tone::Warning)),
                             )
                             .child(match self.dynamic_lab.tab {
-                                Tab::Original => self.render_original_lab(cx).into_any_element(),
+                                Tab::Original => self.sandbox.clone().into_any_element(),
                                 Tab::Published => self.render_dynamic_lab(cx).into_any_element(),
                                 Tab::Gallery => {
                                     self.render_lab_gallery(wide, cx).into_any_element()
@@ -376,10 +747,15 @@ impl Board {
                                     self.render_lab_compose(wide, cx).into_any_element()
                                 }
                                 Tab::Shared => self.render_shared_builder(cx).into_any_element(),
-                                Tab::Horizon => self.render_horizon(window, cx).into_any_element(),
+                                Tab::Horizon => self.horizon.clone().into_any_element(),
                             }),
                     ),
             )
+            .children(self.active_surface().and_then(|surface| {
+                let data = self.layout_data(surface)?;
+                data.renderer(self.dynamic_lab.view(surface), Self::layout_intents(cx))
+                    .overlay(data.interface)
+            }))
     }
 
     fn open_lab_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
@@ -391,7 +767,7 @@ impl Board {
     pub(crate) fn render_dynamic_lab(&self, cx: &mut Context<Self>) -> Div {
         let lab = &self.dynamic_lab;
         let kit = Tokens::from(Theme::Operations);
-        let writable = lab.writable(self.live);
+        let writable = lab.writable(self.connection.live);
         let revision = lab.revision;
         let display = lab.displayed.as_ref();
         let can_manage = lab.ready && lab.can_write;
@@ -534,28 +910,13 @@ impl Board {
             if interface.version == KIT_VERSION && !lab.workflow_ready {
                 workspace = workspace.child(tokens.notice("Workflow data is unavailable. Layouts can still be inspected; record actions are disabled.", Tone::Warning));
             }
-            workspace = workspace.child(
-                Renderer {
-                    surface: Surface::Live(*shown),
-                    theme: interface.theme,
-                    skin: lab.appearance.tokens(),
-                    view: &lab.published_view,
-                    projection: &lab.projection,
-                    native: &lab.native,
-                    condition: if lab.workflow_ready {
-                        Condition::Normal
-                    } else {
-                        Condition::Offline
-                    },
-                    can_operate: *shown == revision
-                        && lab.operable(self.live)
-                        && !lab.appearance.previewing(),
-                    can_counter: *shown == revision && writable && !lab.appearance.previewing(),
-                    counter: lab.counter,
-                    confirmation: lab.confirmation,
-                }
-                .interface(interface, cx),
-            );
+            if let Some(layout) = self.layout_data(Surface::Live(*shown)) {
+                workspace = workspace.child(
+                    layout
+                        .renderer(&lab.published_view, Self::layout_intents(cx))
+                        .interface(interface),
+                );
+            }
         } else if lab.invalid.is_none() {
             let (title, description) = if lab.ready {
                 (
@@ -630,8 +991,8 @@ impl Board {
     }
 
     fn request_record(&mut self, command: RecordCommand, cx: &mut Context<Self>) {
-        if command.layout != self.dynamic_lab.revision
-            || !self.dynamic_lab.operable(self.live)
+        if command.surface != Surface::Live(self.dynamic_lab.revision)
+            || !self.dynamic_lab.operable(self.connection.live)
             || self.dynamic_lab.appearance.previewing()
         {
             return;
@@ -645,8 +1006,11 @@ impl Board {
     }
 
     fn commit_record(&mut self, command: RecordCommand, cx: &mut Context<Self>) {
+        let Surface::Live(layout) = command.surface else {
+            return;
+        };
         self.send_lab(
-            command.layout,
+            layout,
             LabWrite::Record {
                 node: command.node,
                 id: command.record,
@@ -663,11 +1027,16 @@ impl Board {
     fn queue_lab(&mut self, revision: u64, write: LabWrite, cx: &mut Context<Self>) -> Option<u64> {
         let lab = &mut self.dynamic_lab;
         let allowed = match write {
-            LabWrite::Record { .. } => lab.operable(self.live) && !lab.appearance.previewing(),
-            LabWrite::Invoke(_) => lab.writable(self.live) && !lab.appearance.previewing(),
-            _ => lab.writable(self.live),
+            LabWrite::Record { .. } => {
+                lab.operable(self.connection.live) && !lab.appearance.previewing()
+            }
+            LabWrite::Invoke(_) => {
+                lab.writable(self.connection.live) && !lab.appearance.previewing()
+            }
+            _ => lab.writable(self.connection.live),
         };
         let Some(client) = self
+            .connection
             .client
             .as_ref()
             .filter(|_| revision == lab.revision && allowed)

@@ -2,7 +2,7 @@
 //! applied to the document; the graphical controls are another way to edit it.
 use super::{Field, buffer::ColorTarget, toolbar::Ribbon};
 use crate::{
-    Board,
+    Journal,
     after_dark::{EDGE, MINT, MUTED, NIGHT, PANEL, PEACH, TEXT, action, label},
     button,
 };
@@ -103,7 +103,7 @@ pub(super) struct ColorPicker {
 }
 
 impl ColorPicker {
-    pub fn new(target: ColorTarget, body: &Entity<Field>, cx: &mut Context<Board>) -> Self {
+    pub fn new(target: ColorTarget, body: &Entity<Field>, cx: &mut Context<Journal>) -> Self {
         let body = body.read(cx);
         let selection = body.selected_range();
         let generation = body.generation();
@@ -141,7 +141,7 @@ impl ColorPicker {
     }
 }
 
-impl Board {
+impl Journal {
     fn select_picker_color(&mut self, color: Hsv, cx: &mut Context<Self>) {
         if let Some(Ribbon::Color(picker)) = self
             .editor

@@ -120,7 +120,7 @@ impl Action {
             Self::ApproveRequest => "Approve request",
             Self::Increment => "Increment counter",
             Self::Reset => "Reset counter",
-            Self::Navigate { .. } => "Open screen",
+            Self::Navigate { .. } | Self::Present { .. } => "Open screen",
             Self::Native { .. } => "Native record action",
         }
     }
@@ -276,6 +276,7 @@ pub const DASHBOARD: u16 = 103;
 pub fn blank_workspace() -> Interface {
     Interface {
         version: KIT_VERSION,
+        chrome: Default::default(),
         home: TRIAGE,
         theme: Theme::Operations,
         screens: vec![Screen {
@@ -323,6 +324,7 @@ pub fn workspace_example() -> Interface {
     };
     Interface {
         version: KIT_VERSION,
+        chrome: Default::default(),
         home: TRIAGE,
         theme: Theme::Operations,
         screens: vec![
@@ -380,6 +382,73 @@ pub fn workspace_example() -> Interface {
                         Progress { label: "Request fulfillment".into(), source: Inventory },
                     ]),
                 ],
+            },
+        ],
+    }
+}
+
+/// An offline-ready pattern for trying the same destination in each host.
+pub fn presentation_example() -> Interface {
+    use super::{OpenAs, Presentation, WorkspaceChrome};
+    let buttons = OpenAs::ALL
+        .into_iter()
+        .enumerate()
+        .map(|(index, mode)| Node {
+            id: index as u16 + 1,
+            component: Component::Button {
+                label: mode.label().into(),
+                action: Action::open(
+                    2,
+                    Presentation {
+                        default: mode,
+                        ..Presentation::default()
+                    },
+                ),
+                tone: Some(Tone::Accent),
+            },
+        })
+        .collect();
+    Interface {
+        version: KIT_VERSION,
+        home: 1,
+        theme: Theme::Operations,
+        chrome: WorkspaceChrome {
+            screen_tabs: true,
+            ..WorkspaceChrome::default()
+        },
+        screens: vec![
+            Screen {
+                id: 1,
+                title: "Presentation test".into(),
+                sections: vec![Section {
+                    id: 1,
+                    layout: Layout::Row,
+                    nodes: buttons,
+                }],
+            },
+            Screen {
+                id: 2,
+                title: "Sample details".into(),
+                sections: vec![Section {
+                    id: 1,
+                    layout: Layout::Row,
+                    nodes: vec![
+                        Node {
+                            id: 6,
+                            component: Component::Counter {
+                                label: "Detail counter".into(),
+                            },
+                        },
+                        Node {
+                            id: 7,
+                            component: Component::Button {
+                                label: "Increment".into(),
+                                action: Action::Increment,
+                                tone: Some(Tone::Accent),
+                            },
+                        },
+                    ],
+                }],
             },
         ],
     }

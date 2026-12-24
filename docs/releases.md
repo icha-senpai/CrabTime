@@ -66,3 +66,7 @@ For a browser-only localhost test, use `-WebOnly -Site 'http://127.0.0.1:8083/' 
 - **Browser:** **Update now** reloads the page into the new immutable web build without changing the article URL. A temporary editor sign-in that was not saved by the browser needs to be restored after reload.
 - **Windows:** **Update now** downloads the MSIX. CrabTime verifies the feed signature against the pinned certificate and checks the package length and SHA-256 digest. **Open Windows installer** hands the verified package to Windows for approval; no installer is launched from an unverified feed or package. The app and Setup launch without a terminal. For development, `--trace` still writes to redirected output or an existing parent console without opening a new one.
 - **Both:** **Later** hides the current offer until a newer release arrives or the app restarts. Unsaved text, a pending draft save, or an open editing operation blocks applying the update. The app checks again after a Windows download, so starting to write while it downloads is safe. Nothing is published on your behalf.
+  The [Lab restart check](../crates/ui/src/lab.rs) also consults Sandbox,
+  pending Lab work and Shared draft. A local Builder definition that differs
+  from the displayed layout blocks restart. Preserve your changes before
+  discarding a local draft; an update is not a reason to publish it to peers.

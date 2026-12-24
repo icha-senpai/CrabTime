@@ -82,7 +82,7 @@
         // Wasm capacity, not total renderer memory. Expose no auth/application state.
         window.crabtimeWasmBytes = () => wasm.memory.buffer.byteLength;
       }
-      status.remove();
+      if (status.id === "boot") status.remove();
     } catch (error) {
       status.textContent = "CrabTime could not load. Check the browser console.";
       console.error(error);

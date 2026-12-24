@@ -1,5 +1,10 @@
 # Dynamic UI Lab
 
+**Implemented · V1 counter example.** For current visual authoring, multiple
+screens, record bindings and interactive previews, use the [V2 Builder](ui-workbench.md).
+Both versions publish into the same Workspace, not separate applications.
+Use an isolated database so publishing a starter does not replace someone else's layout.
+
 The [Experimental Lab roadmap](CrabTime_Experimental_Lab_Roadmap_v0.1.md) starts here with a shared GPUI renderer on Windows and in the browser. Under **Lab → Workspace**, the two example screens are published data, not client routes or a separate web implementation. The original counter and notes demo is under **Sandbox**.
 
 The V1 contract supports ordered sections, stacked or wrapping-row layouts, text, a counter binding, and buttons. Buttons can navigate locally or invoke one of two server actions: increment and reset the experimental counter. Publishing replaces the entire visible definition atomically and retains the last eight revisions privately. Restoring a previous layout creates a *new* revision; it does not reset the counter. A client keeps its selected screen if it still exists, and keeps the last valid layout if it encounters an unreadable definition. Server actions are disabled when the displayed layout is stale.

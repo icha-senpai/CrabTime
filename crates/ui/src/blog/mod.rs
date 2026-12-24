@@ -5,7 +5,7 @@ mod merge;
 mod toolbar;
 
 use crate::{
-    Board, Route,
+    Journal, Route,
     after_dark::{EDGE, INSET, MINT, MUTED, PEACH, action, label},
     button, panel,
 };
@@ -92,11 +92,11 @@ pub(super) struct Editor {
 }
 
 impl Editor {
-    pub(super) fn new(cx: &mut Context<Board>) -> Self {
+    pub(super) fn new(cx: &mut Context<Journal>) -> Self {
         Self::from_form(uuid::Uuid::new_v4().as_u128(), 0, Form::default(), cx)
     }
 
-    fn from_form(id: u128, revision: u64, mut form: Form, cx: &mut Context<Board>) -> Self {
+    fn from_form(id: u128, revision: u64, mut form: Form, cx: &mut Context<Journal>) -> Self {
         let title = cx.new(|cx| Field::title(&form.title, cx));
         let body = cx.new(|cx| Field::body(&form.document, cx));
         cx.observe(&title, |_, _, cx| cx.notify()).detach();
@@ -122,7 +122,7 @@ impl Editor {
         }
     }
 
-    fn open(row: &Draft, cx: &mut Context<Board>) -> Self {
+    fn open(row: &Draft, cx: &mut Context<Journal>) -> Self {
         let form = Form {
             title: row.title.clone(),
             document: Rc::new(row.document.clone()),
@@ -130,7 +130,10 @@ impl Editor {
         Self::from_form(row.id, row.revision, form, cx)
     }
 
-    fn open_published(row: &PublishedPost, cx: &mut Context<Board>) -> Result<Self, &'static str> {
+    fn open_published(
+        row: &PublishedPost,
+        cx: &mut Context<Journal>,
+    ) -> Result<Self, &'static str> {
         let form = Form {
             title: row.title.clone(),
             document: Rc::new(Document::decode(&row.document)?),
@@ -200,13 +203,15 @@ impl Editor {
     }
 }
 
-impl Board {
+impl Journal {
     fn write_blog(&mut self, publish: bool, cx: &mut Context<Self>) {
-        let Some(client) = &self.client else { return };
+        let Some(client) = &self.connection.client else {
+            return;
+        };
         let Some(editor) = &mut self.editor else {
             return;
         };
-        if !self.live
+        if !self.connection.live
             || !self.rows.as_ref().is_some_and(|rows| rows.blog_admin)
             || self.rows.as_ref().is_some_and(|rows| {
                 rows.drafts
@@ -268,7 +273,9 @@ impl Board {
     fn open_entry(&mut self, id: u128, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(rows) = &self.rows {
             let opened = if let Some(header) = rows.drafts.iter().find(|draft| draft.id == id) {
-                let Some(client) = &self.client else { return };
+                let Some(client) = &self.connection.client else {
+                    return;
+                };
                 client.watch_draft(Some(id));
                 if let Some(draft) = client.cached_draft(header) {
                     Some(Ok(Editor::open(&draft, cx)))
@@ -287,7 +294,7 @@ impl Board {
             };
             match opened {
                 Some(Ok(editor)) => {
-                    if let Some(client) = &self.client {
+                    if let Some(client) = &self.connection.client {
                         client.watch_draft(Some(id));
                     }
                     let focus = editor.title.read(cx).focus.clone();
@@ -340,7 +347,7 @@ impl Board {
             return;
         }
         let editor = Editor::new(cx);
-        if let Some(client) = &self.client {
+        if let Some(client) = &self.connection.client {
             client.watch_draft(Some(editor.id));
         }
         let focus = editor.title.read(cx).focus.clone();
@@ -360,7 +367,7 @@ impl Board {
             }) {
                 self.open_entry(editor.id, window, cx);
             } else {
-                if let Some(client) = &self.client {
+                if let Some(client) = &self.connection.client {
                     client.watch_draft(None);
                 }
                 self.editor = None;
@@ -915,8 +922,10 @@ impl Board {
                 .draft_sync
                 .conflict_at(row.revision, editor.generations(cx))
         });
-        let enabled =
-            self.live && editor.pending.is_none() && editor.unconfirmed.is_none() && !stale;
+        let enabled = self.connection.live
+            && editor.pending.is_none()
+            && editor.unconfirmed.is_none()
+            && !stale;
         let body = editor.body.read(cx);
         let issue = body.issue.or(editor.title.read(cx).issue);
         let status = if conflict.is_some() {
@@ -1014,14 +1023,14 @@ impl Board {
                     .child(div().flex().flex_col().gap_1()
                         .child(label(status.to_uppercase()))
                         .when(not_shared && !creating && editor.unconfirmed.is_none(), |el| {
-                            el.child(div().text_xs().text_color(rgb(MUTED)).child(if self.live {
+                            el.child(div().text_xs().text_color(rgb(MUTED)).child(if self.connection.live {
                                 "Retry sharing to add this draft to Library."
                             } else {
                                 "Reconnect, then retry sharing. Your work is still in Studio."
                             }))
                         })
                         .when(selected.is_some() || on_site, |el| el.child(div().text_xs().text_color(rgb(MUTED))
-                            .child(if self.client.as_ref().is_some_and(|client| client.collaboration_available()) {
+                            .child(if self.connection.client.as_ref().is_some_and(|client| client.collaboration_available()) {
                                 "Live private draft · publish separately"
                             } else {
                                 "Live draft needs the updated journal module"
@@ -1054,7 +1063,7 @@ impl Board {
                             }),
                     ),
             )
-            .when_some(selected.filter(|_| self.live), |el, row| {
+            .when_some(selected.filter(|_| self.connection.live), |el, row| {
                 el.child(self.render_presence(editor.id, row.revision, cx))
             })
             .when_some(conflict.filter(|_| dirty && !previewing), |el, conflict| {
@@ -1070,9 +1079,9 @@ impl Board {
                     .child(div().text_sm().text_color(rgb(MUTED))
                         .child("Choose one version for all overlaps. Studio keeps edits it can match. If block order can’t be matched, it uses the chosen version’s entire body. Nothing is published."))
                     .child(div().flex().flex_wrap().gap_2()
-                        .child(button("resolve-mine", "Keep my version", self.live,
+                        .child(button("resolve-mine", "Keep my version", self.connection.live,
                             cx.listener(move |b, _, _, cx| b.resolve_draft(revision, merge::Prefer::Mine, cx))))
-                        .child(button("resolve-saved", "Use saved version", self.live,
+                        .child(button("resolve-saved", "Use saved version", self.connection.live,
                             cx.listener(move |b, _, _, cx| b.resolve_draft(revision, merge::Prefer::Saved, cx))))))
             })
             .when(!previewing, |el| el

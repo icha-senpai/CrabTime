@@ -1,12 +1,12 @@
 # Lab implementation map
 
-This is a source-backed handoff for the [Experimental Lab roadmap](CrabTime_Experimental_Lab_Roadmap_v0.1.md) and [BYOUI design](CrabStack_BYOUI_Design_Specification_v0.1.md), not a claim that those proposals shipped. Baseline: `8ed93d7`. **Present** below means there is an implementation path and a feature-specific check; it does not mean every acceptance criterion was retested. **Partial** means an existing slice falls short of the roadmap; **proposed** means the design below is a candidate, not a current contract. For build commands and integration ownership, see [Build and extend](build-and-extend.md).
+This register tracks the historical [Experimental Lab roadmap](CrabTime_Experimental_Lab_Roadmap_v0.1.md) and [BYOUI design](CrabStack_BYOUI_Design_Specification_v0.1.md) against the working tree, including the shell split, detached presentations and both native Penpot imports. These changes extend beyond the committed baseline `f84f4d5`. [Status](README.md#status-vocabulary) describes source coverage, not deployment or a fresh test run. See [Build and extend](build-and-extend.md) for owners and [Validation](validation.md) for recorded runs.
 
 ## Coverage register
 
 | Roadmap | What the checkout provides | Work still open |
 | --- | --- | --- |
-| A - Server-driven UI | **Present** for bounded V1/V2 screens, authorized typed actions, revision publication and layout rollback. [`Interface`](../crates/domain/src/lab.rs), [`publish`](../server/src/lab.rs), [Dynamic Lab](dynamic-lab.md). | Compatibility policy across independent runtime versions; the current instance is a singleton, not a registry. |
+| A - Server-driven UI | **Implemented** for bounded V1/V2 screens, authorized typed actions, revision publication and layout rollback. [`Interface`](../crates/domain/src/lab.rs), [`publish`](../server/src/lab.rs), [Dynamic Lab](dynamic-lab.md). | Compatibility policy across independent runtime versions; the current instance is a singleton, not a registry. |
 | B - Inspector | **Partial.** [Workbench Inspector](ui-workbench.md) has session-local action/subscription history; [Windows diagnostics](diagnostics.md) has a separate crash breadcrumb path. | Correlate accepted and rejected actions with observed revisions and UI application. Add supported tree, timing and subscription information; label unavailable measurements. |
 | C - Components | **Partial.** Gallery, Builder and published layouts share a [typed kit](../crates/domain/src/lab/kit.rs) and [renderer](../crates/ui/src/lab/render.rs); [BYOUI](byoui-lab.md) supports bounded local skin previews. | Defined input/focus/accessibility contracts, capability fallbacks, safe imports/assets, and reuse across a second app. |
 | D - Agent authoring | **Partial.** [Shared draft](agent-workbench.md) admits scoped editors through typed edits, validates review, and reserves publication for the layout admin. | In-app discovery of supported tools, an explicit proposal/approval workflow, and the end-to-end monitoring dashboard demonstration. The CLI is not yet an in-app agent. |
@@ -14,11 +14,24 @@ This is a source-backed handoff for the [Experimental Lab roadmap](CrabTime_Expe
 | F - Collaborative canvas | **Proposed.** The journal provides persistence/presence precedents, but neither the Builder nor Horizon OS is a shared canvas. | Spatial editor, operation semantics, durable/ephemeral updates, rendering at scale, undo, and convergence. |
 | G - Benchmark/failure Lab | **Partial.** [Validation](validation.md) records journal runs; [test proxy](../scripts/test-db-proxy.cjs) and [native handoff](native-lab.md) exercise isolated failures. | Repeatable workload manifests, comparable latency/fan-out measurements, and fault cases for new features. |
 | H - Module registry | **Partial.** [Native Lab](native-lab.md) discovers approved sources and actions using stable public views. This is not application installation or general package distribution. | App manifests, namespace, compatibility, lifecycle, access and package/asset policy. |
-| I - Live builder | **Partial.** [Workbench](ui-workbench.md) edits/publishes layouts with fixed typed actions; [browser schema](browser-schema.md) creates constrained tables and widens an existing field via a local owner-controlled publisher. | Multiple screens/app lifecycle, reviewable action/binding flows, persistent drafts beyond the current singleton, and clear module versus layout publishing. |
+| I - Live builder | **Partial.** [Workbench](ui-workbench.md) edits and publishes multi-screen layouts, typed actions, screen tabs, tool order and platform presentations. [Browser schema](browser-schema.md) separately creates constrained tables and widens an existing field via a local owner-controlled publisher. | Independent application lifecycle, reviewable custom binding flows, persistent drafts beyond the shared singleton and production schema deployment. |
 | J - Time travel/replay | **Proposed.** Layout rollback is current publication of a previous definition, not replay or rollback of committed domain records. [`rollback_dynamic_lab`](../server/src/lab.rs). | Versioned recording, deterministic replay in a disposable environment, diffs, and retention/redaction. |
 | Parallel - Native execution | **Proposed, independent.** Windows GPUI is native; the browser client and server module are WASM. [`Cargo.toml`](../Cargo.toml), [runtime research in roadmap](CrabTime_Experimental_Lab_Roadmap_v0.1.md#5-parallel-research-native-execution-without-mandatory-webassembly). | Evidence that a native worker can preserve required authority, isolation, transaction semantics and recovery. No production fork is a prerequisite. |
 
+## Cross-cutting work since the original plans
+
+| Area | Source and guide | Boundary still open |
+| --- | --- | --- |
+| Feature ownership | **Implemented:** [shell](../crates/ui/src/lib.rs), [session](../crates/ui/src/session.rs) and [retained views](app-architecture.md) | [Portable Studio](portable-modules.md) still needs host adapters, private Databank policy and a second host. |
+| Presentation | **Implemented:** [workbench](../crates/ui/src/lab/workbench.rs) and [detached host](../crates/ui/src/lab/detached.rs) support five presentations, overrides and isolated sample actions. | [Shared interaction decisions](interaction-model.md#open-decisions) and platform accessibility verification |
+| Design import | **Partial:** [importer](../scripts/import-operations-penpot.py) and [Horizon OS](horizon-os.md) use two native layer trees, shared navigation and hand-authored reflow. | General import, automatic matching, reusable [Horizon presets](component-library.md) and live Operations data |
+| Design to data | **Proposed:** [Operations modeling example](data-modeling.md) distinguishes local state, projections and durable facts. | Human decisions on ownership, business rules, migration and authorization; no generated Operations backend |
+
 ## Implementation handoff
+
+The following recommendations describe extensions, not extra capabilities
+of the current guides. In particular, importing Penpot **tokens** into a skin
+is different from the existing [frame importer](penpot-to-gpui.md).
 
 Across these slices, preserve the journal and its database. Use a separate Lab instance with synthetic data, and pass the same acceptance scenarios on pinned Windows and web targets. Changes touching stored state need a compatibility/rollback plan. Existing committed server state is not rewound by reverting a UI revision, a package, or a client build.
 

@@ -1,5 +1,5 @@
 use crate::{
-    Board, Route,
+    Journal, Route,
     after_dark::{self, Cover, MINT, MUTED, PINK, TEXT, action, artwork, label},
     blog::TextField,
     cards::{self, Teaser},
@@ -41,7 +41,7 @@ impl Reader {
             .map(|(track, article)| (article.row.id, article.teaser(track)))
     }
 
-    pub fn sync(&mut self, posts: &[PublishedPost], cx: &mut Context<Board>) {
+    pub fn sync(&mut self, posts: &[PublishedPost], cx: &mut Context<Journal>) {
         let mut previous: HashMap<_, _> = self.articles.drain(..).map(|a| (a.row.id, a)).collect();
         for row in posts {
             if let Some(article) = previous.remove(&row.id).filter(|a| a.row == *row) {
@@ -95,7 +95,7 @@ fn short_excerpt(body: &str, limit: usize) -> String {
     }
 }
 
-impl Board {
+impl Journal {
     pub(super) fn render_home(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let width = f32::from(window.viewport_size().width);
         let compact = width < 600.;
@@ -303,27 +303,23 @@ impl Board {
             .flex_col()
             .items_start()
             .gap_4()
-            .child(
-                div().flex().flex_wrap().gap_2().child(back).when_some(
-                    self.navigation
-                        .as_ref()
-                        .and_then(|navigation| (navigation.link)(Route::Article(id))),
-                    |el, link| {
-                        el.child(action(
-                            "article-copy-link",
-                            "Copy link",
-                            false,
-                            self.reader
-                                .articles
-                                .iter()
-                                .any(|article| article.row.id == id),
-                            move |_, _, cx| {
-                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(link.clone()))
-                            },
-                        ))
-                    },
-                ),
-            )
+            .child(div().flex().flex_wrap().gap_2().child(back).when_some(
+                self.link.and_then(|link| link(Route::Article(id))),
+                |el, link| {
+                    el.child(action(
+                        "article-copy-link",
+                        "Copy link",
+                        false,
+                        self.reader
+                            .articles
+                            .iter()
+                            .any(|article| article.row.id == id),
+                        move |_, _, cx| {
+                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(link.clone()))
+                        },
+                    ))
+                },
+            ))
             .child(
                 div()
                     .h(px(113.))
@@ -346,7 +342,7 @@ impl Board {
             .text_color(rgb(MUTED))
             .child(if self.rows.is_some() {
                 "No published posts yet. The airwaves are quiet."
-            } else if self.status == "Offline" {
+            } else if self.connection.status == "Offline" {
                 "The journal is offline. Check the connection and reopen the app."
             } else {
                 "Tuning in to the journal…"

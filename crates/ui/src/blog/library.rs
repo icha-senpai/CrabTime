@@ -1,5 +1,5 @@
 use crate::{
-    Board, Route,
+    Journal, Route,
     after_dark::{MUTED, PEACH, action, label},
     button,
     cards::{self, Teaser},
@@ -91,7 +91,7 @@ fn entries<'a>(
         .collect()
 }
 
-impl Board {
+impl Journal {
     fn return_to_studio(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(editor) = &self.editor {
             let field = editor.preview.as_ref().unwrap_or(&editor.body);

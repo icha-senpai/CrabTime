@@ -1,8 +1,7 @@
 use super::{
-    Tab, Tokens,
-    render::{Condition, EditSelection, Projection, Renderer, Surface, ViewState},
+    Lab, Tab, Tokens,
+    render::{Condition, EditSelection, LayoutData, LayoutMode, SampleState, Surface, ViewState},
 };
-use crate::Board;
 use crabtime_domain::lab::{Interface, Layout, Theme, Tone, shared};
 use crabtime_stdb_client::{
     LabWriteError, SharedDraftView, SharedUpdate, SharedWrite, collaborator_identity,
@@ -20,6 +19,7 @@ pub(crate) struct SharedBuilder {
     section: Option<u16>,
     input: Option<Input>,
     pub(super) preview: ViewState,
+    samples: SampleState,
 }
 
 #[derive(Clone)]
@@ -30,6 +30,38 @@ enum Input {
 }
 
 impl SharedBuilder {
+    pub(super) fn layout_data<'a>(&'a self, lab: &'a super::DynamicLab) -> Option<LayoutData<'a>> {
+        let interface = self.definition()?;
+        let projection = if lab.workflow_ready && lab.projection.initialized() {
+            &lab.projection
+        } else {
+            &self.samples.projection
+        };
+        Some(LayoutData {
+            interface,
+            projection,
+            native: &lab.native,
+            mode: LayoutMode {
+                surface: Surface::Shared,
+                skin: None,
+                condition: Condition::Normal,
+                can_operate: false,
+                can_counter: false,
+                simulate: false,
+                counter: None,
+                confirmation: None,
+            },
+        })
+    }
+
+    pub(super) fn definition(&self) -> Option<&Interface> {
+        self.interface.as_ref()
+    }
+
+    pub(super) fn can_restart(&self) -> bool {
+        self.pending.is_none() && self.input.is_none()
+    }
+
     pub(crate) fn observe(&mut self, update: SharedUpdate) {
         let SharedUpdate::Snapshot(row) = update else {
             self.disconnected();
@@ -86,11 +118,13 @@ impl SharedBuilder {
     }
 }
 
-impl Board {
+impl Lab {
     fn send_shared(&mut self, write: SharedWrite, cx: &mut Context<Self>) {
         let state = &mut self.dynamic_lab.shared;
-        let Some(client) = &self.client else { return };
-        if !self.live || !state.ready || state.pending.is_some() {
+        let Some(client) = &self.connection.client else {
+            return;
+        };
+        if !self.connection.live || !state.ready || state.pending.is_some() {
             return;
         }
         state.next += 1;
@@ -152,8 +186,8 @@ impl Board {
         let kit = Tokens::from(Theme::Operations);
         let lab = &self.dynamic_lab;
         let state = &lab.shared;
-        let enabled = self.live && state.ready && state.pending.is_none();
-        let identity = self.identity.clone();
+        let enabled = self.connection.live && state.ready && state.pending.is_none();
+        let identity = self.connection.identity.clone();
         let heading = kit
             .toolbar()
             .child(
@@ -164,7 +198,7 @@ impl Board {
                     .child(kit.title("Shared draft"))
                     .child(kit.secondary("Build together. Review before publishing.")),
             )
-            .when(!self.identity.is_empty(), |el| {
+            .when(!self.connection.identity.is_empty(), |el| {
                 el.child(kit.control(
                     "shared-copy-identity",
                     "Copy my public identity",
@@ -504,22 +538,10 @@ impl Board {
                     )
                 }));
         }
-        let preview = if lab.workflow_ready && lab.projection.initialized() {
-            &lab.projection
-        } else {
-            let sample = Projection::example();
-            return page.child(self.shared_body(kit, controls, &sample, cx));
-        };
-        page.child(self.shared_body(kit, controls, preview, cx))
+        page.child(self.shared_body(kit, controls, cx))
     }
 
-    fn shared_body(
-        &self,
-        kit: Tokens,
-        controls: Div,
-        projection: &Projection,
-        cx: &mut Context<Self>,
-    ) -> Div {
+    fn shared_body(&self, kit: Tokens, controls: Div, cx: &mut Context<Self>) -> Div {
         let state = &self.dynamic_lab.shared;
         let (Some(view), Some(interface)) = (&state.snapshot, &state.interface) else {
             return controls;
@@ -534,20 +556,12 @@ impl Board {
             section: state.section,
             node: edited,
         };
-        let preview = Renderer {
-            surface: Surface::Shared,
-            skin: None,
-            theme: interface.theme,
-            view: &state.preview,
-            projection,
-            native: &self.dynamic_lab.native,
-            condition: Condition::Normal,
-            can_operate: false,
-            can_counter: false,
-            counter: None,
-            confirmation: None,
-        }
-        .editor_interface(interface, selection, cx);
+        let layout = state
+            .layout_data(&self.dynamic_lab)
+            .expect("shared layout was checked above");
+        let preview = layout
+            .renderer(&state.preview, Self::layout_intents(cx))
+            .editor_interface(interface, selection);
         div()
             .flex()
             .flex_col()

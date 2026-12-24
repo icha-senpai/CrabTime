@@ -1,12 +1,13 @@
+use super::Lab;
 use super::{
     DynamicLab, Tab,
     kit::Tokens,
-    render::{Condition, EditSelection, Projection, Renderer, Surface, ViewState},
+    render::{Condition, EditSelection, LayoutData, LayoutMode, SampleState, Surface, ViewState},
 };
-use crate::Board;
 use crabtime_domain::lab::{
-    APPROVALS, Action, Binding, Component, DASHBOARD, DataSet, Interface, KIT_VERSION, Layout,
-    Metric, Node, Screen, Section, TRIAGE, Theme, Tone, blank_workspace, workspace_example,
+    APPROVALS, Action, Binding, BuilderTool as EditorPane, Component, DASHBOARD, DataSet,
+    Interface, KIT_VERSION, Layout, Metric, Node, OpenAs, Presentation, Screen, Section, TRIAGE,
+    Theme, Tone, blank_workspace, presentation_example, workspace_example,
 };
 use crabtime_stdb_client::{LabWrite, LabWriteError};
 use gpui::{Context, Div, ElementId, ScrollHandle, div, point, prelude::*, px};
@@ -16,7 +17,8 @@ pub(super) struct Workbench {
     pub preview_view: ViewState,
     pub gallery_view: ViewState,
     gallery: Interface,
-    samples: Projection,
+    samples: SampleState,
+    gallery_samples: SampleState,
     stress: Condition,
     narrow: bool,
     preview_only: bool,
@@ -27,6 +29,7 @@ pub(super) struct Workbench {
     preview_scroll: ScrollHandle,
     binding: DataSet,
     publication: Publication,
+    pub(super) preview_epoch: u64,
 }
 
 impl Default for Workbench {
@@ -39,7 +42,8 @@ impl Default for Workbench {
             gallery,
             gallery_view,
             preview_view: ViewState::default(),
-            samples: Projection::example(),
+            samples: SampleState::default(),
+            gallery_samples: SampleState::default(),
             stress: Condition::Normal,
             narrow: false,
             preview_only: false,
@@ -50,11 +54,77 @@ impl Default for Workbench {
             preview_scroll: ScrollHandle::new(),
             binding: DataSet::Incidents,
             publication: Publication::default(),
+            preview_epoch: 0,
         }
     }
 }
 
 impl Workbench {
+    pub(super) fn definition(&self, surface: Surface) -> Option<&Interface> {
+        match surface {
+            Surface::Gallery => Some(&self.gallery),
+            Surface::Draft => self.draft.as_ref().map(|draft| &draft.interface),
+            _ => None,
+        }
+    }
+
+    pub(super) fn sample_mut(&mut self, surface: Surface) -> Option<&mut SampleState> {
+        match surface {
+            Surface::Draft if self.preview_data == PreviewData::Samples => Some(&mut self.samples),
+            Surface::Gallery if self.stress == Condition::Normal => Some(&mut self.gallery_samples),
+            _ => None,
+        }
+    }
+
+    pub(super) fn layout_data<'a>(
+        &'a self,
+        lab: &'a DynamicLab,
+        surface: Surface,
+    ) -> Option<LayoutData<'a>> {
+        let interface = self.definition(surface)?;
+        let (sample, condition) = match surface {
+            Surface::Gallery => (Some(&self.gallery_samples), self.stress),
+            Surface::Draft if self.preview_data == PreviewData::Samples => {
+                (Some(&self.samples), Condition::Normal)
+            }
+            Surface::Draft => (
+                None,
+                if !lab.workflow_ready {
+                    Condition::Offline
+                } else if !lab.projection.initialized() && lab.native.sources.is_empty() {
+                    Condition::Empty
+                } else {
+                    Condition::Normal
+                },
+            ),
+            _ => return None,
+        };
+        let simulate = sample.is_some() && condition == Condition::Normal;
+        Some(LayoutData {
+            interface,
+            projection: sample.map_or(&lab.projection, |sample| &sample.projection),
+            native: &lab.native,
+            mode: LayoutMode {
+                surface,
+                skin: None,
+                condition,
+                can_operate: false,
+                can_counter: simulate,
+                simulate,
+                counter: sample.map_or(lab.counter, |sample| Some(sample.counter)),
+                confirmation: sample
+                    .filter(|_| simulate)
+                    .and_then(|sample| sample.confirmation),
+            },
+        })
+    }
+
+    pub(super) fn can_restart(&self, published: Option<&Interface>) -> bool {
+        self.draft
+            .as_ref()
+            .is_none_or(|draft| Some(&draft.interface) == published)
+    }
+
     pub fn has_draft(&self) -> bool {
         self.draft.is_some() && !self.choose_draft
     }
@@ -123,21 +193,6 @@ impl Workbench {
             None
         }
     }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum EditorPane {
-    Outline,
-    Properties,
-    Add,
-}
-
-impl EditorPane {
-    const ALL: [(Self, &'static str); 3] = [
-        (Self::Outline, "Outline"),
-        (Self::Properties, "Properties"),
-        (Self::Add, "Add"),
-    ];
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -506,6 +561,9 @@ impl Draft {
     fn bind(&mut self, binding: Binding) {
         if let Some(component) = self.selected_component_mut() {
             component.bind(binding);
+            if !component.is_legacy() {
+                self.interface.version = KIT_VERSION;
+            }
         }
     }
 }
@@ -525,25 +583,16 @@ fn key(text: String) -> ElementId {
     ElementId::Name(text.into())
 }
 
-impl Board {
+impl Lab {
     pub(crate) fn render_lab_gallery(&self, wide: bool, cx: &mut Context<Self>) -> Div {
         let bench = &self.dynamic_lab.workbench;
         let theme = bench.gallery.theme;
         let kit: Tokens = theme.into();
         let chrome = Tokens::from(Theme::Operations);
-        let renderer = Renderer {
-            surface: Surface::Gallery,
-            skin: None,
-            theme,
-            view: &bench.gallery_view,
-            projection: &bench.samples,
-            native: &self.dynamic_lab.native,
-            condition: bench.stress,
-            can_operate: false,
-            can_counter: false,
-            counter: Some(4),
-            confirmation: None,
-        };
+        let layout = bench
+            .layout_data(&self.dynamic_lab, Surface::Gallery)
+            .expect("gallery has a built-in layout");
+        let renderer = layout.renderer(&bench.gallery_view, Self::layout_intents(cx));
         let disposition = match bench.stress {
             Condition::Normal => "Sample records. Actions do not write to the database.",
             Condition::Loading => "Simulated loading · awaiting first snapshot.",
@@ -664,7 +713,7 @@ impl Board {
                                     Tone::Neutral
                                 },
                             ))
-                            .child(renderer.interface(&bench.gallery, cx)),
+                            .child(renderer.interface(&bench.gallery)),
                     ),
             )
             .child(
@@ -685,7 +734,6 @@ impl Board {
                                     tone,
                                 },
                             },
-                            cx,
                         )
                     })),
             );
@@ -787,6 +835,12 @@ impl Board {
                     Some(workspace_example as fn() -> Interface),
                 ),
                 (
+                    "compose-presentations",
+                    "Presentation test",
+                    "Try a page, panel, drawer, modal, or popup with the same interactive details.",
+                    Some(presentation_example as fn() -> Interface),
+                ),
+                (
                     "compose-live",
                     "Published layout",
                     "Make a local copy of what connected clients are using now.",
@@ -794,13 +848,23 @@ impl Board {
                 ),
             ];
             return div().flex().flex_col().gap_4().child(header)
-                .when_some(lab.layout_write_block(self.live), |el, reason| {
+                .when_some(lab.layout_write_block(self.connection.live), |el, reason| {
                     el.child(kit.secondary(reason))
                 })
                 .when(bench.choose_draft, |el| el.child(kit.notice(
                     "Choosing a starting point replaces this session's draft. The published layout is unaffected.",
                     Tone::Warning,
-                )))
+                )).child(kit.control("discard-local-layout", "Discard local draft", Tone::Danger, false,
+                    !bench.publication.is_sending(), cx.listener(|lab, _, _, cx| {
+                        let bench = &mut lab.dynamic_lab.workbench;
+                        bench.draft = None;
+                        bench.choose_draft = false;
+                        bench.preview_epoch = bench.preview_epoch.wrapping_add(1);
+                        bench.publication = Publication::Idle;
+                        bench.preview_view = ViewState::default();
+                        bench.samples = SampleState::default();
+                        cx.notify();
+                    }))))
                 .child(div().flex().flex_wrap().gap_3().children(options.into_iter().map(|(id, title, detail, factory)| {
                     div().flex_1().min_w(px(245.)).child(kit.panel().p_5().flex().flex_col().gap_3()
                         .child(kit.heading(title))
@@ -828,7 +892,7 @@ impl Board {
             lab.native.validate(&draft.interface)?;
             Ok(body)
         });
-        let block = bench.publish_block(lab, self.live, draft.base);
+        let block = bench.publish_block(lab, self.connection.live, draft.base);
         let can_publish = validation.is_ok() && block.is_none();
         let header = header
             .child(
@@ -953,33 +1017,11 @@ impl Board {
                     },
                 )
             });
-        let (projection, condition, counter) = match bench.preview_data {
-            PreviewData::Samples => (&bench.samples, Condition::Normal, Some(4)),
-            PreviewData::Live => (
-                &lab.projection,
-                if !lab.workflow_ready {
-                    Condition::Offline
-                } else if !lab.projection.initialized() && lab.native.sources.is_empty() {
-                    Condition::Empty
-                } else {
-                    Condition::Normal
-                },
-                lab.counter,
-            ),
-        };
-        let preview = || Renderer {
-            surface: Surface::Draft,
-            skin: None,
-            theme: draft.interface.theme,
-            view: &bench.preview_view,
-            projection,
-            native: &lab.native,
-            condition,
-            can_operate: false,
-            can_counter: false,
-            counter,
-            confirmation: None,
-        };
+        let layout = bench
+            .layout_data(lab, Surface::Draft)
+            .expect("draft was checked above");
+        let preview =
+            |cx: &Context<Self>| layout.renderer(&bench.preview_view, Self::layout_intents(cx));
         let preview_header = |cx: &mut Context<Self>| {
             kit.toolbar()
                 .child(
@@ -1010,6 +1052,8 @@ impl Board {
                                     let bench = &mut board.dynamic_lab.workbench;
                                     if bench.preview_data != data {
                                         bench.preview_data = data;
+                                        bench.preview_epoch = bench.preview_epoch.wrapping_add(1);
+                                        bench.samples = SampleState::default();
                                         bench.preview_view = ViewState::default();
                                         if let Some(draft) = &bench.draft {
                                             bench.preview_view.screen = Some(draft.screen);
@@ -1052,7 +1096,12 @@ impl Board {
                 }))
         };
         let preview_canvas = |cx: &mut Context<Self>| {
-            preview().editor_interface(&draft.interface, draft.selection(), cx)
+            let preview = preview(cx);
+            if bench.preview_only {
+                preview.interface(&draft.interface)
+            } else {
+                preview.editor_interface(&draft.interface, draft.selection())
+            }
         };
         if bench.preview_only {
             return div()
@@ -1134,6 +1183,7 @@ impl Board {
                             )
                         })),
                 )
+                .child(self.chrome_properties(kit, draft, cx))
                 .child(kit.caption("ON THIS SCREEN"))
                 .child(kit.tab(
                     "compose-select-title",
@@ -1430,19 +1480,27 @@ impl Board {
                     .flex_none()
                     .child(kit.caption("EDITING"))
                     .child(kit.heading(draft.selection_label()))
-                    .child(div().flex().flex_wrap().gap_1().children(
-                        EditorPane::ALL.into_iter().map(|(pane, label)| {
-                            kit.tab(
-                                key(format!("builder-pane-{label}")),
-                                label,
-                                bench.pane == pane,
-                                cx.listener(move |board, _, _, cx| {
-                                    board.dynamic_lab.workbench.open_pane(pane);
-                                    cx.notify();
+                    .child(
+                        div().flex().flex_wrap().gap_1().children(
+                            draft
+                                .interface
+                                .chrome
+                                .builder_tools
+                                .into_iter()
+                                .map(|pane| {
+                                    let label = pane.label();
+                                    kit.tab(
+                                        key(format!("builder-pane-{label}")),
+                                        label,
+                                        bench.pane == pane,
+                                        cx.listener(move |board, _, _, cx| {
+                                            board.dynamic_lab.workbench.open_pane(pane);
+                                            cx.notify();
+                                        }),
+                                    )
                                 }),
-                            )
-                        }),
-                    )),
+                        ),
+                    ),
             )
             .child(
                 div()
@@ -1501,6 +1559,10 @@ impl Board {
         cx: &mut Context<Self>,
     ) -> Div {
         let native = &self.dynamic_lab.native;
+        let destination = match binding {
+            Binding::Trigger(action) => action.destination(),
+            _ => None,
+        };
         let (title, description, options): (_, _, Vec<(String, Binding)>) = match binding {
             Binding::Records(_) => (
                 "DATA SOURCE",
@@ -1542,7 +1604,13 @@ impl Board {
                     .chain(interface.screens.iter().map(|screen| {
                         (
                             format!("Open {}", screen.title),
-                            Binding::Trigger(Action::Navigate { screen: screen.id }),
+                            Binding::Trigger(Action::open(
+                                screen.id,
+                                destination
+                                    .map_or_else(Presentation::default, |(_, appearance)| {
+                                        appearance
+                                    }),
+                            )),
                         )
                     }))
                     .collect(),
@@ -1576,6 +1644,194 @@ impl Board {
                                 )
                             }),
                     ),
+            )
+            .when_some(destination, |panel, (screen, appearance)| {
+                panel.child(self.presentation_properties(kit, screen, appearance, cx))
+            })
+    }
+
+    fn chrome_properties(&self, kit: Tokens, draft: &Draft, cx: &mut Context<Self>) -> Div {
+        let tabs = draft.interface.chrome.screen_tabs;
+        let tools = draft.interface.chrome.builder_tools;
+        let screen_index = draft
+            .interface
+            .screens
+            .iter()
+            .position(|screen| screen.id == draft.screen)
+            .unwrap_or_default();
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(kit.caption("WORKSPACE CHROME"))
+            .child(kit.secondary(
+                "Optional screen tabs follow screen order. Lab navigation and recovery stay fixed.",
+            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(kit.control(
+                        "screen-tabs",
+                        if tabs {
+                            "Hide screen tabs"
+                        } else {
+                            "Show screen tabs"
+                        },
+                        Tone::Neutral,
+                        tabs,
+                        true,
+                        cx.listener(|lab, _, _, cx| {
+                            lab.edit_lab_draft(
+                                |draft| {
+                                    draft.interface.chrome.screen_tabs =
+                                        !draft.interface.chrome.screen_tabs;
+                                    draft.interface.version = KIT_VERSION;
+                                },
+                                true,
+                                cx,
+                            );
+                        }),
+                    ))
+                    .children(
+                        [(true, "Move screen earlier"), (false, "Move screen later")]
+                            .into_iter()
+                            .map(|(earlier, label)| {
+                                kit.control(
+                                    key(label.into()),
+                                    label,
+                                    Tone::Neutral,
+                                    false,
+                                    if earlier {
+                                        screen_index > 0
+                                    } else {
+                                        screen_index + 1 < draft.interface.screens.len()
+                                    },
+                                    cx.listener(move |lab, _, _, cx| {
+                                        lab.edit_lab_draft(
+                                            |draft| {
+                                                if let Some(index) =
+                                                    draft.interface.screens.iter().position(
+                                                        |screen| screen.id == draft.screen,
+                                                    )
+                                                {
+                                                    swap_neighbor(
+                                                        &mut draft.interface.screens,
+                                                        index,
+                                                        earlier,
+                                                    );
+                                                }
+                                            },
+                                            false,
+                                            cx,
+                                        );
+                                    }),
+                                )
+                            }),
+                    ),
+            )
+            .child(kit.caption("BUILDER TOOL ORDER"))
+            .child(
+                kit.secondary("The first tool opens by default. All three tools remain available."),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .children(tools.into_iter().enumerate().map(|(index, tool)| {
+                        kit.control(
+                            key(format!("builder-start-{}", tool.label())),
+                            format!("Start with {}", tool.label()),
+                            Tone::Neutral,
+                            index == 0,
+                            true,
+                            cx.listener(move |lab, _, _, cx| {
+                                lab.edit_lab_draft(
+                                    |draft| {
+                                        let tools = &mut draft.interface.chrome.builder_tools;
+                                        if let Some(index) =
+                                            tools.iter().position(|candidate| *candidate == tool)
+                                        {
+                                            tools[..=index].rotate_right(1);
+                                            draft.interface.version = KIT_VERSION;
+                                        }
+                                    },
+                                    false,
+                                    cx,
+                                );
+                            }),
+                        )
+                    })),
+            )
+    }
+
+    fn presentation_properties(
+        &self,
+        kit: Tokens,
+        screen: u16,
+        appearance: Presentation,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(kit.caption("OPEN AS"))
+            .children(
+                [
+                    ("Default", Some(appearance.default)),
+                    ("Browser override", appearance.browser),
+                    ("Desktop override", appearance.desktop),
+                ]
+                .into_iter()
+                .enumerate()
+                .map(|(host, (label, active))| {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(kit.secondary(label))
+                        .child(
+                            div().flex().flex_wrap().gap_1().children(
+                                (host != 0)
+                                    .then_some(None)
+                                    .into_iter()
+                                    .chain(OpenAs::ALL.into_iter().map(Some))
+                                    .enumerate()
+                                    .map(|(index, mode)| {
+                                        kit.control(
+                                            key(format!("presentation-{host}-{index}")),
+                                            mode.map_or("Use default", OpenAs::label),
+                                            Tone::Neutral,
+                                            mode == active,
+                                            true,
+                                            cx.listener(move |lab, _, _, cx| {
+                                                let mut appearance = appearance;
+                                                match host {
+                                                    0 => {
+                                                        appearance.default =
+                                                            mode.unwrap_or_default()
+                                                    }
+                                                    1 => appearance.browser = mode,
+                                                    _ => appearance.desktop = mode,
+                                                }
+                                                lab.edit_lab_draft(
+                                                    |draft| {
+                                                        draft.bind(Binding::Trigger(Action::open(
+                                                            screen, appearance,
+                                                        )))
+                                                    },
+                                                    false,
+                                                    cx,
+                                                );
+                                            }),
+                                        )
+                                    }),
+                            ),
+                        )
+                }),
             )
     }
 
@@ -1745,12 +2001,14 @@ impl Board {
         }
         let draft = Draft::new(interface, lab.revision);
         lab.workbench.preview_view = ViewState::default();
+        lab.workbench.preview_epoch = lab.workbench.preview_epoch.wrapping_add(1);
+        lab.workbench.samples = SampleState::default();
         lab.workbench.preview_only = false;
         lab.workbench.choose_draft = false;
         lab.workbench.open_pane(if draft.section.is_none() {
             EditorPane::Add
         } else {
-            EditorPane::Outline
+            draft.interface.chrome.builder_tools[0]
         });
         lab.workbench
             .preview_scroll
@@ -1769,7 +2027,7 @@ impl Board {
         };
         if lab
             .workbench
-            .publish_block(lab, self.live, draft.base)
+            .publish_block(lab, self.connection.live, draft.base)
             .is_some()
         {
             return;
@@ -1805,12 +2063,14 @@ impl Board {
         if let Some(draft) = &mut bench.draft {
             let previous = (draft.selection(), draft.preview_item());
             edit(draft);
-            if previous.0.screen != draft.screen {
+            if previous.0 != draft.selection() || refresh_label {
                 bench.preview_view.screen = Some(draft.screen);
             }
             bench.preview_view.adopt(&draft.interface);
             if refresh_label || previous != (draft.selection(), draft.preview_item()) {
-                bench.preview_scroll.scroll_to_item(draft.preview_item());
+                bench.preview_scroll.scroll_to_item(
+                    draft.preview_item() + usize::from(draft.interface.chrome.screen_tabs),
+                );
             }
         }
         if refresh_label {
@@ -1825,10 +2085,16 @@ impl Board {
         target: u16,
         cx: &mut Context<Self>,
     ) {
-        if surface == Surface::Draft {
-            self.edit_lab_draft(|draft| draft.choose_screen(target), true, cx);
-        } else if let Some(view) = self.dynamic_lab.view_mut(surface) {
+        if let Some(view) = self.dynamic_lab.view_mut(surface) {
             view.screen = Some(target);
+            view.opened = None;
+            view.issue = None;
+            if surface == Surface::Draft {
+                self.dynamic_lab
+                    .workbench
+                    .preview_scroll
+                    .set_offset(point(px(0.), px(0.)));
+            }
             cx.notify();
         }
     }

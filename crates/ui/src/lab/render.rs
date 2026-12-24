@@ -1,13 +1,13 @@
 use super::kit::Tokens;
-use crate::Board;
 use crabtime_domain::lab::{
-    Action, Binding, Component, DataSet, Interface, Layout, Metric, Node, Theme, Tone,
+    Action, Binding, Component, DataSet, Interface, Layout, Metric, Node, OpenAs, Theme, Tone,
 };
-use crabtime_stdb_client::{LabNativeSource, LabWrite, NativeRows, WorkbenchRows};
-use gpui::{AnyElement, Context, Div, ElementId, div, prelude::*, px};
-use std::collections::BTreeMap;
+use crabtime_stdb_client::{NativeRows, WorkbenchRows};
+use gpui::{AnyElement, App, ClickEvent, Div, ElementId, Window, div, prelude::*, px, rgb, rgba};
+use serde::{Deserialize, Serialize};
+use std::{collections::BTreeMap, rc::Rc};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) enum Condition {
     #[default]
     Normal,
@@ -37,8 +37,8 @@ impl Condition {
     }
 }
 
-#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
-enum Filter {
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) enum Filter {
     #[default]
     All,
     Open,
@@ -71,12 +71,56 @@ impl Filter {
 pub(super) struct ViewState {
     pub screen: Option<u16>,
     records: BTreeMap<(u16, DataSet), Selection>,
+    pub opened: Option<Opened>,
+    pub issue: Option<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct Opened {
+    pub origin: (u16, u16),
+    pub screen: u16,
+    pub mode: OpenAs,
 }
 
 #[derive(Default)]
 struct Selection {
     id: Option<u16>,
     filter: Filter,
+}
+
+impl ViewState {
+    pub fn filter(&mut self, screen: u16, source: DataSet, filter: Filter) {
+        self.records.entry((screen, source)).or_default().filter = filter;
+    }
+
+    pub fn select(&mut self, screen: u16, source: DataSet, record: u16) {
+        self.records.entry((screen, source)).or_default().id = Some(record);
+    }
+
+    pub fn open(&mut self, opened: Opened) {
+        self.issue = None;
+        if self.opened == Some(opened) {
+            self.opened = None;
+        } else {
+            self.carry_selection(opened.origin.0, opened.screen);
+            self.opened = Some(opened);
+        }
+    }
+
+    pub fn selected(&self, screen: u16) -> Vec<(DataSet, u16)> {
+        self.records
+            .iter()
+            .filter_map(|(&(id, source), selection)| {
+                (id == screen).then_some((source, selection.id?))
+            })
+            .collect()
+    }
+
+    pub fn carry_selection(&mut self, origin: u16, target: u16) {
+        for (source, record) in self.selected(origin) {
+            self.select(target, source, record);
+        }
+    }
 }
 
 impl ViewState {
@@ -89,6 +133,19 @@ impl ViewState {
         }
         self.records
             .retain(|(id, _), _| interface.screen(*id).is_some());
+        if self.opened.is_some_and(|opened| {
+            interface.screen(opened.screen).is_none()
+                || interface.screen(opened.origin.0).is_none_or(|screen| {
+                    !screen.sections.iter().flat_map(|section| &section.nodes)
+                        .any(|node| node.id == opened.origin.1
+                            && matches!(node.component, Component::Button { action, .. }
+                                if action.destination().is_some_and(|(target, appearance)|
+                                    target == opened.screen
+                                        && appearance.resolve(cfg!(target_arch = "wasm32")) == opened.mode)))
+                })
+        }) {
+            self.opened = None;
+        }
     }
 
     fn record<'a>(&self, screen: u16, source: DataSet, rows: &'a [Record]) -> Option<&'a Record> {
@@ -97,13 +154,14 @@ impl ViewState {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Projection {
     incidents: Vec<Record>,
     requests: Vec<Record>,
     stock: Option<u16>,
 }
 
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Record {
     id: u16,
     revision: u64,
@@ -113,12 +171,21 @@ pub(super) struct Record {
     urgent: bool,
     meta: String,
     status: Option<String>,
+    quantity: Option<u16>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct NativeProjection {
-    pub sources: Vec<LabNativeSource>,
+    pub sources: Vec<NativeSource>,
     records: BTreeMap<u16, Vec<Record>>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct NativeSource {
+    pub id: u16,
+    pub label: String,
+    pub action_id: u16,
+    pub action_label: String,
 }
 
 impl From<NativeRows> for NativeProjection {
@@ -134,17 +201,27 @@ impl From<NativeRows> for NativeProjection {
                 urgent: false,
                 meta: row.summary,
                 status: Some(row.status),
+                quantity: None,
             });
         }
         Self {
-            sources: rows.sources,
+            sources: rows
+                .sources
+                .into_iter()
+                .map(|row| NativeSource {
+                    id: row.id,
+                    label: row.label,
+                    action_id: row.action_id,
+                    action_label: row.action_label,
+                })
+                .collect(),
             records,
         }
     }
 }
 
 impl NativeProjection {
-    pub fn source(&self, id: u16) -> Option<&LabNativeSource> {
+    pub fn source(&self, id: u16) -> Option<&NativeSource> {
         self.sources.iter().find(|source| source.id == id)
     }
 
@@ -189,6 +266,7 @@ impl From<WorkbenchRows> for Projection {
                     urgent: row.urgent,
                     meta,
                     status: None,
+                    quantity: None,
                 }
             })
             .collect();
@@ -204,6 +282,7 @@ impl From<WorkbenchRows> for Projection {
                 urgent: false,
                 meta: format!("{} units requested", row.quantity),
                 status: None,
+                quantity: Some(row.quantity),
             })
             .collect();
         Self {
@@ -263,6 +342,7 @@ impl Projection {
                     urgent: true,
                     meta: "No owner yet".into(),
                     status: None,
+                    quantity: None,
                 },
                 Record {
                     id: 2,
@@ -273,6 +353,7 @@ impl Projection {
                     urgent: false,
                     meta: "Assigned to a sample operator".into(),
                     status: None,
+                    quantity: None,
                 },
             ],
             requests: vec![Record {
@@ -284,12 +365,67 @@ impl Projection {
                 urgent: false,
                 meta: "2 units requested".into(),
                 status: None,
+                quantity: Some(2),
             }],
         }
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct SampleState {
+    pub projection: Projection,
+    pub counter: u64,
+    pub confirmation: Option<RecordCommand>,
+}
+
+impl Default for SampleState {
+    fn default() -> Self {
+        Self {
+            projection: Projection::example(),
+            counter: 4,
+            confirmation: None,
+        }
+    }
+}
+
+impl SampleState {
+    pub fn counter_action(&mut self, action: Action) {
+        match action {
+            Action::Increment => self.counter = self.counter.saturating_add(1),
+            Action::Reset => self.counter = 0,
+            _ => {}
+        }
+    }
+
+    pub fn record_action(&mut self, command: RecordCommand) -> Result<(), &'static str> {
+        let (records, approval) = match command.action {
+            Action::AssignIncident => (&mut self.projection.incidents, false),
+            Action::ApproveRequest => (&mut self.projection.requests, true),
+            _ => return Err("This action has no sample implementation."),
+        };
+        let row = records
+            .iter_mut()
+            .find(|row| {
+                row.id == command.record && row.revision == command.record_revision && !row.done
+            })
+            .ok_or("The sample record changed. Select it again.")?;
+        if approval {
+            let remaining = self
+                .projection
+                .stock
+                .zip(row.quantity)
+                .and_then(|(stock, qty)| stock.checked_sub(qty))
+                .ok_or("There is not enough sample stock.")?;
+            self.projection.stock = Some(remaining);
+        } else {
+            row.meta = "Assigned to the preview operator".into();
+        }
+        row.revision += 1;
+        row.done = true;
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) enum Surface {
     Live(u64),
     Draft,
@@ -308,13 +444,56 @@ impl Surface {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct RecordCommand {
-    pub layout: u64,
+    pub surface: Surface,
     pub node: u16,
     pub record: u16,
     pub record_revision: u64,
     pub action: Action,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+pub(super) enum Intent {
+    Navigate(u16),
+    Filter {
+        screen: u16,
+        source: DataSet,
+        filter: Filter,
+    },
+    Select {
+        screen: u16,
+        source: DataSet,
+        record: u16,
+    },
+    Activate {
+        screen: u16,
+        node: u16,
+        action: Action,
+        record: Option<(u16, u64)>,
+    },
+    Confirm(RecordCommand),
+    CancelConfirmation,
+    Dismiss,
+}
+
+type Dispatch = dyn Fn(Surface, Intent, &mut Window, &mut App);
+
+pub(super) struct Intents(Rc<Dispatch>);
+
+impl Intents {
+    pub fn new(dispatch: impl Fn(Surface, Intent, &mut Window, &mut App) + 'static) -> Self {
+        Self(Rc::new(dispatch))
+    }
+
+    fn on(
+        &self,
+        surface: Surface,
+        intent: Intent,
+    ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+        let dispatch = self.0.clone();
+        move |_, window, cx| dispatch(surface, intent, window, cx)
+    }
 }
 
 /// Local editor selection. It never becomes part of a published definition.
@@ -333,6 +512,7 @@ impl EditSelection {
 
 pub(super) struct Renderer<'a> {
     pub surface: Surface,
+    pub intents: Intents,
     pub theme: Theme,
     pub skin: Option<Tokens>,
     pub view: &'a ViewState,
@@ -341,45 +521,161 @@ pub(super) struct Renderer<'a> {
     pub condition: Condition,
     pub can_operate: bool,
     pub can_counter: bool,
+    pub simulate: bool,
     pub counter: Option<u64>,
     pub confirmation: Option<RecordCommand>,
+}
+
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub(super) struct LayoutMode {
+    pub surface: Surface,
+    pub skin: Option<Tokens>,
+    pub condition: Condition,
+    pub can_operate: bool,
+    pub can_counter: bool,
+    pub simulate: bool,
+    pub counter: Option<u64>,
+    pub confirmation: Option<RecordCommand>,
+}
+
+pub(super) struct LayoutData<'a> {
+    pub interface: &'a Interface,
+    pub projection: &'a Projection,
+    pub native: &'a NativeProjection,
+    pub mode: LayoutMode,
+}
+
+impl LayoutData<'_> {
+    pub fn renderer<'a>(&'a self, view: &'a ViewState, intents: Intents) -> Renderer<'a> {
+        Renderer {
+            surface: self.mode.surface,
+            skin: self.mode.skin,
+            theme: self.interface.theme,
+            condition: self.mode.condition,
+            can_operate: self.mode.can_operate,
+            can_counter: self.mode.can_counter,
+            simulate: self.mode.simulate,
+            counter: self.mode.counter,
+            confirmation: self.mode.confirmation,
+            projection: self.projection,
+            native: self.native,
+            view,
+            intents,
+        }
+    }
 }
 
 impl Renderer<'_> {
     fn rows(&self, source: DataSet) -> &[Record] {
         match source {
+            DataSet::Native(_) if self.simulate => &[],
             DataSet::Native(id) => self.native.records.get(&id).map_or(&[], Vec::as_slice),
             _ => self.projection.rows(source),
         }
     }
 
-    pub fn interface(&self, interface: &Interface, cx: &mut Context<Board>) -> Div {
-        self.render_interface(interface, None, cx)
+    pub fn interface(&self, interface: &Interface) -> Div {
+        self.render_interface(interface, None)
     }
 
-    pub fn editor_interface(
-        &self,
-        interface: &Interface,
-        selection: EditSelection,
-        cx: &mut Context<Board>,
-    ) -> Div {
-        self.render_interface(interface, Some(selection), cx)
+    pub fn editor_interface(&self, interface: &Interface, selection: EditSelection) -> Div {
+        self.render_interface(interface, Some(selection))
     }
 
-    fn render_interface(
+    fn render_interface(&self, interface: &Interface, editing: Option<EditSelection>) -> Div {
+        let screen_id = self
+            .view
+            .screen
+            .or(editing.map(|selection| selection.screen))
+            .unwrap_or(interface.home);
+        let editing = editing.filter(|selection| selection.screen == screen_id);
+        let content = self.render_screen(interface, screen_id, editing, self.view.opened, true);
+        let Some(issue) = self.view.issue.clone() else {
+            return content;
+        };
+        let kit = self.skin.unwrap_or_else(|| self.theme.into());
+        div()
+            .w_full()
+            .child(kit.notice(issue, Tone::Warning))
+            .child(content)
+    }
+
+    /// Mounted as a sibling of the scroll area so the dialog remains in the
+    /// viewport when its trigger is far down a long document.
+    pub fn overlay(&self, interface: &Interface) -> Option<AnyElement> {
+        let opened = self
+            .view
+            .opened
+            .filter(|opened| matches!(opened.mode, OpenAs::Drawer | OpenAs::Modal))?;
+        let drawer = opened.mode == OpenAs::Drawer;
+        Some(
+            div()
+                .id("layout-overlay")
+                .absolute()
+                .inset_0()
+                .bg(rgba(0x000000b8))
+                .occlude()
+                .flex()
+                .when(drawer, |el| el.items_start().justify_end())
+                .when(!drawer, |el| el.items_center().justify_center().p_4())
+                .child(
+                    self.presented(interface, opened.screen)
+                        .id("layout-presented-scroll")
+                        .tab_group()
+                        .role(gpui::Role::Dialog)
+                        .overflow_y_scroll()
+                        .w_full()
+                        .when(drawer, |el| el.h_full().max_w(px(440.)))
+                        .when(!drawer, |el| el.max_h(gpui::relative(0.9)).max_w(px(660.))),
+                )
+                .into_any_element(),
+        )
+    }
+
+    fn presented(&self, interface: &Interface, screen: u16) -> Div {
+        let kit = self.skin.unwrap_or_else(|| self.theme.into());
+        kit.panel()
+            .bg(rgb(kit.canvas))
+            .child(
+                kit.toolbar()
+                    .child(kit.caption("LAYOUT DETAIL"))
+                    .child(kit.control(
+                        "layout-close-presentation",
+                        "Close",
+                        Tone::Neutral,
+                        false,
+                        true,
+                        self.intents.on(self.surface, Intent::Dismiss),
+                    )),
+            )
+            .child(self.render_screen(interface, screen, None, None, false))
+    }
+
+    fn render_screen(
         &self,
         interface: &Interface,
+        screen: u16,
         editing: Option<EditSelection>,
-        cx: &mut Context<Board>,
+        opened: Option<Opened>,
+        chrome: bool,
     ) -> Div {
         let tokens = self.skin.unwrap_or_else(|| self.theme.into());
         let mut canvas = tokens.canvas();
-        let screen_id = editing
-            .map(|selection| selection.screen)
-            .or(self.view.screen);
-        let Some(screen) = interface.screen(screen_id.unwrap_or(interface.home)) else {
+        let Some(screen) = interface.screen(screen) else {
             return canvas.child(tokens.notice("No screen selected.", Tone::Neutral));
         };
+        if chrome && interface.chrome.screen_tabs {
+            canvas = canvas.child(tokens.toolbar().children(interface.screens.iter().map(
+                |target| {
+                    tokens.tab(
+                        ElementId::Name(format!("layout-screen-tab-{}", target.id).into()),
+                        target.title.clone(),
+                        target.id == screen.id,
+                        self.intents.on(self.surface, Intent::Navigate(target.id)),
+                    )
+                },
+            )));
+        }
         canvas = canvas.child(tokens.title(screen.title.to_owned()).when(
             editing.is_some_and(|selection| selection.section.is_none()),
             |title| {
@@ -427,7 +723,19 @@ impl Renderer<'_> {
                 group = group.child(tokens.secondary("Empty section. Add a component in Compose."));
             }
             for node in &section.nodes {
-                let mut element = self.component(screen.id, node, cx);
+                let mut element = self.component(screen.id, node);
+                if let Some(opened) = opened.filter(|opened| {
+                    opened.mode == OpenAs::Expandable && opened.origin == (screen.id, node.id)
+                }) {
+                    element = div()
+                        .min_w(px(0.))
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(element)
+                        .child(self.presented(interface, opened.screen))
+                        .into_any_element();
+                }
                 if selected.is_some_and(|selection| selection.node == Some(node.id)) {
                     element = div()
                         .min_w(px(0.))
@@ -476,7 +784,7 @@ impl Renderer<'_> {
         canvas
     }
 
-    pub fn component(&self, screen: u16, node: &Node, cx: &mut Context<Board>) -> AnyElement {
+    pub fn component(&self, screen: u16, node: &Node) -> AnyElement {
         let kit = self.skin.unwrap_or_else(|| self.theme.into());
         let available = match node.component.binding() {
             Some(Binding::Records(DataSet::Native(id))) => self.native.source(id).is_some(),
@@ -565,15 +873,14 @@ impl Renderer<'_> {
                                     element(filter.label(source)),
                                     filter.label(source),
                                     filter == active,
-                                    cx.listener(move |board, _, _, cx| {
-                                        if let Some(view) = board.dynamic_lab.view_mut(surface) {
-                                            view.records
-                                                .entry((screen, source))
-                                                .or_default()
-                                                .filter = filter;
-                                            cx.notify();
-                                        }
-                                    }),
+                                    self.intents.on(
+                                        surface,
+                                        Intent::Filter {
+                                            screen,
+                                            source,
+                                            filter,
+                                        },
+                                    ),
                                 )
                             }),
                     )
@@ -629,13 +936,14 @@ impl Renderer<'_> {
                                 Tone::Neutral
                             },
                             active,
-                            cx.listener(move |board, _, _, cx| {
-                                if let Some(view) = board.dynamic_lab.view_mut(surface) {
-                                    view.records.entry((screen, source)).or_default().id =
-                                        Some(row_id);
-                                    cx.notify();
-                                }
-                            }),
+                            self.intents.on(
+                                surface,
+                                Intent::Select {
+                                    screen,
+                                    source,
+                                    record: row_id,
+                                },
+                            ),
                         )
                     }))
                     .into_any_element()
@@ -685,28 +993,42 @@ impl Renderer<'_> {
                             element("navigation"),
                             label.clone(),
                             target == screen,
-                            cx.listener(move |board, _, _, cx| {
-                                board.navigate_lab_preview(surface, target, cx);
-                            }),
+                            self.intents.on(
+                                surface,
+                                Intent::Activate {
+                                    screen,
+                                    node: id,
+                                    action,
+                                    record: None,
+                                },
+                            ),
                         )
                         .into_any_element();
                 }
                 let selected = action
                     .source()
                     .and_then(|source| self.view.record(screen, source, self.rows(source)));
-                let command = match (surface, selected) {
-                    (Surface::Live(layout), Some(record)) if !record.done => Some(RecordCommand {
-                        layout,
-                        node: id,
-                        record: record.id,
-                        record_revision: record.revision,
-                        action,
-                    }),
+                let command = match selected {
+                    Some(record)
+                        if !record.done
+                            && (matches!(surface, Surface::Live(_)) || self.simulate) =>
+                    {
+                        Some(RecordCommand {
+                            surface,
+                            node: id,
+                            record: record.id,
+                            record_revision: record.revision,
+                            action,
+                        })
+                    }
                     _ => None,
                 };
                 let enabled = match action {
-                    Action::Navigate { .. } => true,
+                    Action::Navigate { .. } | Action::Present { .. } => true,
                     Action::Increment | Action::Reset => self.can_counter,
+                    Action::AssignIncident | Action::ApproveRequest if self.simulate => {
+                        selected.is_some_and(|row| !row.done)
+                    }
                     _ => self.can_operate && command.is_some(),
                 };
                 if let Some(command) = command.filter(|command| Some(*command) == self.confirmation)
@@ -733,13 +1055,7 @@ impl Renderer<'_> {
                                     Tone::Accent,
                                     false,
                                     enabled,
-                                    cx.listener(move |board, _, _, cx| {
-                                        if board.dynamic_lab.confirmation == Some(command) {
-                                            board.dynamic_lab.confirmation = None;
-                                            board.commit_record(command, cx);
-                                            cx.notify();
-                                        }
-                                    }),
+                                    self.intents.on(surface, Intent::Confirm(command)),
                                 ))
                                 .child(kit.control(
                                     element("cancel"),
@@ -747,10 +1063,7 @@ impl Renderer<'_> {
                                     Tone::Neutral,
                                     false,
                                     true,
-                                    cx.listener(|board, _, _, cx| {
-                                        board.dynamic_lab.confirmation = None;
-                                        cx.notify();
-                                    }),
+                                    self.intents.on(surface, Intent::CancelConfirmation),
                                 )),
                         )
                         .into_any_element();
@@ -761,21 +1074,15 @@ impl Renderer<'_> {
                     tone.unwrap_or(Tone::Neutral),
                     false,
                     enabled,
-                    cx.listener(move |board, _, _, cx| match action {
-                        Action::Navigate { screen } => {
-                            board.navigate_lab_preview(surface, screen, cx);
-                        }
-                        Action::Increment | Action::Reset => {
-                            if let Surface::Live(revision) = surface {
-                                board.send_lab(revision, LabWrite::Invoke(id), cx);
-                            }
-                        }
-                        Action::AssignIncident | Action::ApproveRequest | Action::Native { .. } => {
-                            if let Some(command) = command {
-                                board.request_record(command, cx);
-                            }
-                        }
-                    }),
+                    self.intents.on(
+                        surface,
+                        Intent::Activate {
+                            screen,
+                            node: id,
+                            action,
+                            record: selected.map(|row| (row.id, row.revision)),
+                        },
+                    ),
                 )
                 .into_any_element()
             }
@@ -786,6 +1093,43 @@ impl Renderer<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn presentation_carries_a_selection_and_toggles_without_changing_the_page() {
+        let mut view = ViewState::default();
+        view.screen = Some(1);
+        view.select(1, DataSet::Incidents, 5);
+        let opened = Opened {
+            origin: (1, 2),
+            screen: 3,
+            mode: OpenAs::Drawer,
+        };
+        view.open(opened);
+        assert_eq!(view.screen, Some(1));
+        assert_eq!(view.selected(3), vec![(DataSet::Incidents, 5)]);
+        view.open(opened);
+        assert!(view.opened.is_none());
+    }
+
+    #[test]
+    fn simulated_actions_update_only_their_sample_state_and_reject_stale_records() {
+        let mut preview = SampleState::default();
+        let other = SampleState::default();
+        preview.counter_action(Action::Increment);
+        assert_eq!(preview.counter, other.counter + 1);
+        let command = RecordCommand {
+            surface: Surface::Draft,
+            node: 4,
+            record: 1,
+            record_revision: 1,
+            action: Action::ApproveRequest,
+        };
+        assert_eq!(preview.record_action(command), Ok(()));
+        assert_eq!(preview.projection.stock, Some(2));
+        assert!(preview.record_action(command).is_err());
+        assert_eq!(other.projection.stock, Some(4));
+        assert!(!other.projection.requests[0].done);
+    }
 
     #[test]
     fn published_layout_edits_keep_selection_and_filter_by_screen_and_source() {

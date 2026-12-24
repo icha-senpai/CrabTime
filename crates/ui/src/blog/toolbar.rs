@@ -6,7 +6,7 @@ use super::{
     field::InsertMatchingBlock,
 };
 use crate::{
-    Board,
+    Journal,
     after_dark::{EDGE, MINT, MUTED, PEACH, PINK, TEXT},
     cards,
 };
@@ -213,7 +213,7 @@ impl Ribbon {
     }
 }
 
-impl Board {
+impl Journal {
     pub(super) fn toggle_ribbon(
         &mut self,
         kind: PanelKind,
