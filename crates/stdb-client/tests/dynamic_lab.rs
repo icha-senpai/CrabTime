@@ -1,4 +1,5 @@
 //! Run against the disposable database described in docs/dynamic-lab.md.
+mod hive;
 use crabtime_domain::lab::{
     Action, Component, DataSet, Interface, Layout, Node, Section, TRIAGE, blank_workspace, example,
     shared, workspace_example,
@@ -17,11 +18,169 @@ use std::{
 };
 
 #[test]
+#[ignore = "requires a fresh loopback crabtime-contention-test database; see scripts/test-app-modules.ps1"]
+fn module_contention_and_snapshot_growth() {
+    use crabtime_domain::lab::{
+        project::{Application, Tools},
+        runtime::{Call, Template, Value},
+    };
+    assert_eq!(DATABASE, "crabtime-contention-test");
+    assert!(HOST.starts_with("http://127.0.0.1:"));
+    let connect = |key| wait(Client::connect(Some(std::env::var(key).unwrap()))).unwrap();
+    let admin = connect("CRABTIME_ADMIN_TOKEN");
+    let operator = connect("CRABTIME_LAB_OPERATOR_TOKEN");
+    let mut layout = Template::Inventory.layout();
+    let module = Template::Inventory.module(layout.home);
+    layout.project = Some(Application {
+        version: 1,
+        dock: Default::default(),
+        source: DataSet::Inventory,
+        tools: Tools {
+            navigator: true,
+            commands: true,
+            inspector: true,
+            modules: vec![module.clone()],
+            ..Default::default()
+        },
+    });
+    write(
+        &admin,
+        0,
+        LabWrite::Publish(layout.publication_payload().unwrap()),
+        None,
+    );
+    let mut input = module.defaults.clone();
+    input.insert("Name".into(), Value::Text("x".repeat(64)));
+    input.insert("Stock".into(), Value::Number(1));
+    let create = |expected| {
+        LabWrite::Workflow(Call {
+            module: module.key.clone(),
+            flow: "Create".into(),
+            record: 0,
+            expected,
+            input: input.clone(),
+        })
+    };
+    let issue = |record, expected| {
+        LabWrite::Workflow(Call {
+            module: module.key.clone(),
+            flow: "Issue unit".into(),
+            record,
+            expected,
+            input: Default::default(),
+        })
+    };
+    let observe = |peer: &Client, revision| {
+        until(peer, |update| {
+            let row = update.modules?.into_iter().find(|s| s.key == module.key)?;
+            assert_eq!(row.layout_revision, 1);
+            (row.state.revision == revision).then_some((row.state, row.changed_bytes))
+        })
+    };
+
+    // Submit both calls before polling either response. The winner is not specified.
+    write(&admin, 1, create(0), None);
+    admin.write_lab(2, 1, issue(1, 1)).unwrap();
+    operator.write_lab(3, 1, issue(1, 1)).unwrap();
+    match (ack(&admin), ack(&operator)) {
+        (Ok(_), Err(LabWriteError::Rejected(reason)))
+        | (Err(LabWriteError::Rejected(reason)), Ok(_)) => assert!(reason.contains("Stale module")),
+        _ => panic!("exactly one issue should commit"),
+    }
+    let (state, _) = observe(&connect("CRABTIME_LAB_OPERATOR_TOKEN"), 2);
+    assert_eq!(state.rows[&1]["Stock"], Value::Number(0));
+    assert_eq!(
+        state
+            .trace
+            .iter()
+            .filter(|t| t.flow == "Issue unit")
+            .count(),
+        1
+    );
+    write(&operator, 1, issue(1, 1), Some("Stale module"));
+    write(&operator, 1, issue(1, 2), Some("Out of stock"));
+
+    let mut revision = 2;
+    let mut count = 1;
+    for target in [2, 32, 128, 256] {
+        while count < target {
+            write(&admin, 1, create(revision), None);
+            revision += 1;
+            count += 1;
+        }
+        // Drain the initial snapshot before measuring the inserted and deleted
+        // bodies for a single mutation, not WebSocket traffic or peer paint time.
+        let peers = [
+            connect("CRABTIME_LAB_OPERATOR_TOKEN"),
+            connect("CRABTIME_LAB_OPERATOR_TOKEN"),
+        ];
+        for peer in &peers {
+            assert_eq!(observe(peer, revision).0.rows.len(), count);
+        }
+        let newest = revision; // Create allocates the new module revision as the row ID.
+        write(&operator, 1, issue(newest, revision), None);
+        revision += 1;
+        let (next, bytes) = observe(&peers[0], revision);
+        assert_eq!(next.rows.len(), count);
+        assert_eq!(next.rows[&newest]["Stock"], Value::Number(0));
+        assert_eq!(observe(&peers[1], revision), (next.clone(), bytes));
+        assert!(
+            bytes < 1024,
+            "a one-row issue must not deliver the entire inventory"
+        );
+        println!(
+            "inventory rows={count} revision={revision} delta_body_bytes_per_peer={bytes} equivalent_snapshot_bytes={}",
+            next.encode().unwrap().len()
+        );
+        if count == 32 {
+            // Untouched record: the same base is valid once, never twice.
+            write(&admin, 1, issue(newest - 1, revision - 1), None);
+            write(
+                &admin,
+                1,
+                issue(newest - 1, revision - 1),
+                Some("Stale module"),
+            );
+            revision += 1;
+        }
+    }
+    write(&admin, 1, create(revision), Some("record limit reached"));
+    let (final_state, _) = observe(&connect("CRABTIME_LAB_OPERATOR_TOKEN"), revision);
+    assert_eq!(final_state.rows.len(), 256);
+    assert_eq!(final_state.trace.len(), 32);
+}
+
+#[test]
+#[ignore = "run only from scripts/probe-workbench.mjs access after revocation"]
+fn revoked_operator_cannot_write() {
+    use crabtime_domain::lab::runtime::Call;
+    assert_eq!(HOST, "http://127.0.0.1:49524");
+    assert_eq!(DATABASE, "crabtime-faq-test");
+    let client = wait(Client::connect(Some(
+        std::env::var("CRABTIME_LAB_OPERATOR_TOKEN").unwrap(),
+    )))
+    .unwrap();
+    assert!(until(&client, |update| update.modules).is_empty());
+    write(
+        &client,
+        1,
+        LabWrite::Workflow(Call {
+            module: "item-0".into(),
+            flow: "Issue".into(),
+            record: 1,
+            expected: 32,
+            input: Default::default(),
+        }),
+        Some("require a configured operator"),
+    );
+}
+
+#[test]
 #[ignore = "requires a fresh local crabtime-modules-test database and admin/operator tokens"]
 fn modules_enforce_visibility_types_concurrency_and_rollback() {
     use crabtime_domain::lab::{
         project::{Application, Tools},
-        runtime::{Call, State, Template, Value},
+        runtime::{Call, Template, Value},
     };
     assert_eq!(DATABASE, "crabtime-modules-test");
     assert!(HOST.starts_with("http://127.0.0.1:"));
@@ -80,7 +239,7 @@ fn modules_enforce_visibility_types_concurrency_and_rollback() {
                 .modules?
                 .into_iter()
                 .find(|s| s.key == m.key && s.layout_revision == layout_revision)?;
-            let state = State::decode(&snapshot.body).unwrap();
+            let state = snapshot.state;
             (state.revision == revision).then_some(state)
         })
     };
@@ -209,7 +368,7 @@ fn modules_enforce_visibility_types_concurrency_and_rollback() {
     let reconnected = connect("CRABTIME_LAB_OPERATOR_TOKEN");
     let rows = until(&reconnected, |update| update.modules);
     let knowledge = rows.iter().find(|m| m.key == "knowledge").unwrap();
-    let state = State::decode(&knowledge.body).unwrap();
+    let state = &knowledge.state;
     assert_eq!(state.releases[&1].1["Article"], article);
     assert_ne!(state.rows[&1]["Article"], article);
     let anonymous = wait(Client::connect(None)).unwrap();

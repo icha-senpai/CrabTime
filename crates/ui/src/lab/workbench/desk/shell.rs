@@ -44,6 +44,13 @@ impl Lab {
         let blocked = self.blocked(&cmd);
         let enabled = blocked.is_none();
         let help = blocked.map_or_else(|| title.clone(), |why| format!("{title} · {why}"));
+        #[cfg(target_arch = "wasm32")]
+        if self.desk().pending.is_none() || matches!(cmd, Command::Confirm | Command::Cancel) {
+            let cmd = cmd.clone();
+            self.access.add(&help, None, enabled, move |lab, w, cx| {
+                lab.dispatch(cmd.clone(), w, cx)
+            });
+        }
         div()
             .id(key(id.into()))
             .role(Role::Button)
@@ -221,6 +228,20 @@ impl Lab {
         let ctrl = k.modifiers.control || k.modifiers.platform;
         let field = &self.command_query.read(cx).focus;
         let d = self.desk();
+        if let Some([confirm, cancel]) = d.dialog.as_ref().filter(|_| d.pending.is_some())
+            && k.key == "tab"
+        {
+            cx.stop_propagation();
+            w.focus(
+                if confirm.is_focused(w) {
+                    cancel
+                } else {
+                    confirm
+                },
+                cx,
+            );
+            return;
+        }
         if self.module_typing(w, cx) && d.pending.is_none() && !d.palette {
             return;
         }
@@ -333,13 +354,29 @@ impl Lab {
                 Command::Remove=>"Remove the selected item and its children? You can undo this local edit.".into(),
                 _=>"Replace the working draft and its undo history? Unpublished edits will be lost.".into(),
             };
+            #[cfg(target_arch = "wasm32")]
+            self.access
+                .status
+                .replace(format!("Confirm change. {message}"));
             panel = panel
-                .child(kit.heading("Confirm change"))
+                .child(
+                    div()
+                        .id("confirmation-title")
+                        .role(Role::Alert)
+                        .aria_label(message.clone())
+                        .child(kit.heading("Confirm change")),
+                )
                 .child(kit.secondary(message))
                 .child(
                     row()
-                        .child(self.tool("confirm-change", "Confirm", Command::Confirm, true, cx))
-                        .child(self.tool("cancel-change", "Cancel", Command::Cancel, false, cx)),
+                        .child(
+                            self.tool("confirm-change", "Confirm", Command::Confirm, true, cx)
+                                .when_some(d.dialog.as_ref(), |el, h| el.track_focus(&h[0])),
+                        )
+                        .child(
+                            self.tool("cancel-change", "Cancel", Command::Cancel, false, cx)
+                                .when_some(d.dialog.as_ref(), |el, h| el.track_focus(&h[1])),
+                        ),
                 );
         } else if let Some(pane) = d.configure {
             panel = panel.child(kit.heading(pane.title())).child(

@@ -182,6 +182,25 @@ impl Template {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn unrelated_changes_require_complete_history_and_no_parent_links() {
+        let mut module = Template::Inventory.module(1);
+        let mut state = State::default();
+        for expected in 0..34 {
+            let mut call = create(&module);
+            call.expected = expected;
+            state = state.apply(&module, &call, true).unwrap();
+        }
+        assert!(state.unchanged_since(&module, 1, 2));
+        assert!(!state.unchanged_since(&module, 1, 1));
+        assert!(!state.unchanged_since(&module, 34, 33));
+        assert!(!state.unchanged_since(&module, 1, 35));
+        module.defaults.insert("Parent".into(), Value::Parent(0));
+        assert!(!state.unchanged_since(&module, 1, 33));
+        module.defaults.remove("Parent");
+        state.revision += 1;
+        assert!(!state.unchanged_since(&module, 1, 34));
+    }
     fn create(m: &Module) -> Call {
         let mut input = m.defaults.clone();
         input.insert("Name".into(), Value::Text("First".into()));
@@ -257,6 +276,77 @@ mod tests {
             .push(Step::Set("Stock".into(), Expr::Current("Name".into())));
         assert!(m.validate().is_err());
     }
+    #[test]
+    fn workflow_budgets_reject_deep_and_wide_programs() {
+        let mut m = Template::Tasks.module(1);
+        let mut expr = Expr::Current("Done".into());
+        for _ in 0..12 {
+            expr = Expr::Not(Box::new(expr));
+        }
+        // Expression depth is measured from the containing statement.
+        assert_eq!(expr.kind(&m.defaults), Ok(Kind::Flag));
+        m.flows[0].steps = vec![Step::Set("Done".into(), expr)];
+        assert_eq!(
+            m.verify(),
+            Err("Workflow exceeds the depth or instruction limit")
+        );
+        m.flows[0].steps = vec![Step::Reject("Stop".into()); 257];
+        assert_eq!(
+            m.verify(),
+            Err("Workflow exceeds the depth or instruction limit")
+        );
+    }
+
+    #[test]
+    fn failed_step_after_assignment_leaves_state_and_trace_unchanged() {
+        let mut m = Template::Inventory.module(1);
+        let mut call = create(&m);
+        call.input.insert("Stock".into(), Value::Number(i64::MAX));
+        let state = State::default().apply(&m, &call, true).unwrap();
+        let before = state.encode().unwrap();
+        let save = m.flows.iter_mut().find(|f| f.name == "Save").unwrap();
+        save.steps.push(Step::Set(
+            "Stock".into(),
+            Expr::Add(
+                Box::new(Expr::Current("Stock".into())),
+                Box::new(Expr::Literal(Value::Number(1))),
+            ),
+        ));
+        call.record = 1;
+        call.expected = 1;
+        call.flow = "Save".into();
+        call.input
+            .insert("Name".into(), Value::Text("Changed".into()));
+        assert_eq!(state.apply(&m, &call, true), Err("Number overflow".into()));
+        assert_eq!(state.encode().unwrap(), before);
+    }
+
+    #[test]
+    fn byte_limit_can_precede_record_limit() {
+        let mut m = Template::Tasks.module(1);
+        m.defaults
+            .insert("Detail".into(), Value::Text("x".repeat(512)));
+        m.flows = standard_flows(&m.defaults);
+        let mut call = create(&m);
+        call.input
+            .insert("Name".into(), Value::Text("y".repeat(512)));
+        let mut state = State::default();
+        for expected in 0..256 {
+            call.expected = expected;
+            match state.apply(&m, &call, false) {
+                Ok(next) => state = next,
+                Err(reason) => {
+                    assert_eq!(reason, "Module state exceeds 256 KiB");
+                    assert_eq!(state.revision, expected);
+                    assert_eq!(state.rows.len() as u64, expected);
+                    assert!(state.encode().unwrap().len() <= MAX_STATE);
+                    return;
+                }
+            }
+        }
+        panic!("large rows should exhaust the byte budget first");
+    }
+
     #[test]
     fn reject_cycles_and_deleting_parents() {
         let m = Template::Projects.module(1);

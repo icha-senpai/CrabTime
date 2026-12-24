@@ -336,7 +336,13 @@ fn open_view(
             }),
             ..Default::default()
         },
-        move |_, cx| cx.new(|cx| Detached::new(source, launch, host, cx)),
+        move |window, cx| {
+            #[cfg(windows)]
+            recover_display(window, cx);
+            #[cfg(not(windows))]
+            let _ = window;
+            cx.new(|cx| Detached::new(source, launch, host, cx))
+        },
     );
     cx.spawn(async move |_| {
         window
@@ -344,6 +350,57 @@ fn open_view(
             .map(|_| ())
             .map_err(|error| format!("Could not open layout window: {error}"))
     })
+}
+
+#[cfg(windows)]
+fn recover_display(window: &Window, cx: &App) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows_sys::Win32::{
+        Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromWindow},
+        UI::WindowsAndMessaging::{
+            IsIconic, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos,
+        },
+    };
+    let mut context = window.to_async(cx);
+    let clock = cx.background_executor().clone();
+    cx.spawn(async move |_| {
+        loop {
+            clock.timer(Duration::from_secs(1)).await;
+            if context
+                .update(|window, _| {
+                    let Ok(handle) = HasWindowHandle::window_handle(window) else {
+                        return;
+                    };
+                    let RawWindowHandle::Win32(win) = handle.as_raw() else {
+                        return;
+                    };
+                    let hwnd = win.hwnd.get() as *mut _;
+                    // SAFETY: this update owns a live GPUI window on its UI thread.
+                    // A missing monitor means no intersection with any display;
+                    // leave minimized and partially visible windows alone.
+                    unsafe {
+                        if IsIconic(hwnd) == 0
+                            && MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL).is_null()
+                        {
+                            SetWindowPos(
+                                hwnd,
+                                std::ptr::null_mut(),
+                                32,
+                                32,
+                                0,
+                                0,
+                                SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER,
+                            );
+                        }
+                    }
+                })
+                .is_err()
+            {
+                break;
+            }
+        }
+    })
+    .detach();
 }
 
 struct Detached {

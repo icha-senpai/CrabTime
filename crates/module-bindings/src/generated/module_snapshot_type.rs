@@ -35,3 +35,23 @@ impl __sdk::__query_builder::HasCols for ModuleSnapshot {
         }
     }
 }
+
+/// Indexed column accessor struct for the table `ModuleSnapshot`.
+///
+/// Provides typed access to indexed columns for query building.
+pub struct ModuleSnapshotIxCols {
+    pub key: __sdk::__query_builder::IxCol<ModuleSnapshot, String>,
+    pub layout_revision: __sdk::__query_builder::IxCol<ModuleSnapshot, u64>,
+}
+
+impl __sdk::__query_builder::HasIxCols for ModuleSnapshot {
+    type IxCols = ModuleSnapshotIxCols;
+    fn ix_cols(table_name: &'static str) -> Self::IxCols {
+        ModuleSnapshotIxCols {
+            key: __sdk::__query_builder::IxCol::new(table_name, "key"),
+            layout_revision: __sdk::__query_builder::IxCol::new(table_name, "layout_revision"),
+        }
+    }
+}
+
+impl __sdk::__query_builder::CanBeLookupTable for ModuleSnapshot {}

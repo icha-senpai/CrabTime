@@ -322,6 +322,73 @@ pub struct Trace {
     pub record: u64,
     pub branches: Vec<bool>,
 }
+
+/// Keep the changing module revision out of stable records. The view engine
+/// compares complete rows, so tagging each record with it defeats delta delivery.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum Part {
+    Revision(u64),
+    Row(u64, Fields),
+    Release(u64, u64, Fields),
+    Transition(Trace),
+}
+
+impl Part {
+    pub fn encode(&self) -> String {
+        serde_json::to_string(self).expect("typed module parts have string keys")
+    }
+
+    pub fn decode(body: &str) -> Result<Self> {
+        if body.len() > MAX_STATE + 128 {
+            return Err("Module part too large");
+        }
+        serde_json::from_str(body).map_err(|_| "Invalid module part")
+    }
+
+    pub fn apply(self, state: &mut State, insert: bool) {
+        match self {
+            Self::Revision(revision) => state.revision = if insert { revision } else { 0 },
+            Self::Row(id, fields) => {
+                if insert {
+                    state.rows.insert(id, fields);
+                } else {
+                    state.rows.remove(&id);
+                }
+            }
+            Self::Release(id, revision, fields) => {
+                if insert {
+                    state.releases.insert(id, (revision, fields));
+                } else {
+                    state.releases.remove(&id);
+                }
+            }
+            Self::Transition(trace) => {
+                state.trace.retain(|t| t.revision != trace.revision);
+                if insert {
+                    state.trace.push(trace);
+                    state.trace.sort_by_key(|t| t.revision);
+                }
+            }
+        }
+    }
+}
+
+impl State {
+    pub fn into_parts(self) -> impl Iterator<Item = Part> {
+        std::iter::once(Part::Revision(self.revision))
+            .chain(
+                self.rows
+                    .into_iter()
+                    .map(|(id, fields)| Part::Row(id, fields)),
+            )
+            .chain(
+                self.releases
+                    .into_iter()
+                    .map(|(id, (r, f))| Part::Release(id, r, f)),
+            )
+            .chain(self.trace.into_iter().map(Part::Transition))
+    }
+}
 fn execute(
     steps: &[Step],
     row: &mut Fields,
@@ -386,6 +453,37 @@ impl State {
         }
         Ok(body)
     }
+    /// A complete suffix of the authoritative trace proves that a record has
+    /// not changed since the form was opened. Never infer safety across a
+    /// migration gap, an evicted transition or a relationship dependency.
+    pub fn unchanged_since(&self, module: &Module, record: u64, base: u64) -> bool {
+        if self.revision == base {
+            return true;
+        }
+        if record == 0
+            || base < record
+            || base > self.revision
+            || !self.rows.contains_key(&record)
+            || module
+                .defaults
+                .values()
+                .any(|v| matches!(v, Value::Parent(_)))
+        {
+            return false;
+        }
+        let mut revision = self.revision;
+        for t in self.trace.iter().rev() {
+            if t.revision != revision || t.record == record {
+                return false;
+            }
+            revision -= 1;
+            if revision == base {
+                return true;
+            }
+        }
+        false
+    }
+
     /// Inputs are never merged implicitly. Only Set instructions write a field.
     pub fn apply(
         &self,
@@ -394,7 +492,7 @@ impl State {
         admin: bool,
     ) -> std::result::Result<Self, String> {
         module.verify()?;
-        if call.module != module.key || self.revision != call.expected {
+        if call.module != module.key || !self.unchanged_since(module, call.record, call.expected) {
             return Err("Stale module revision; reload the record".into());
         }
         let flow = module
@@ -402,6 +500,9 @@ impl State {
             .iter()
             .find(|f| f.name == call.flow)
             .ok_or("Unknown workflow")?;
+        if flow.event != Event::Update && self.revision != call.expected {
+            return Err("Stale module revision; reload the record".into());
+        }
         if flow.admin && !admin {
             return Err("Administrator required".into());
         }

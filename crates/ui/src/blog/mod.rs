@@ -1042,7 +1042,8 @@ impl Journal {
         let form = editor.form(cx);
         let dirty = form != editor.saved || editor.unconfirmed.is_some();
         let selected = drafts.iter().find(|d| d.id == editor.id);
-        let on_site = published.iter().any(|row| row.id == editor.id);
+        let on_site = selected.is_some_and(|row| row.published_revision > 0)
+            || published.iter().any(|row| row.id == editor.id);
         let not_shared = editor.revision == 0 && selected.is_none() && !on_site;
         let creating = not_shared && editor.pending.is_some();
         let stale = selected.is_some_and(|row| row.revision != editor.revision);

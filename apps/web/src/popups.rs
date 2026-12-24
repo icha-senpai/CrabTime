@@ -37,6 +37,11 @@ pub fn open(source: PopupSource, launch: PopupLaunch) -> Result<(), String> {
         let _ = popup.close();
         return Err("The browser opened a window but could not mount the CrabTime layout.".into());
     }
+    if let Ok(track) = Reflect::get(origin.as_ref(), &"crabtimeTrackPopup".into())
+        && let Some(track) = track.dyn_ref::<Function>()
+    {
+        let _ = track.call1(origin.as_ref(), popup.as_ref());
+    }
     Ok(())
 }
 

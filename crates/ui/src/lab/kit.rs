@@ -168,8 +168,12 @@ impl Tokens {
         selected: bool,
         click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> impl IntoElement {
+        let label = label.into();
         div()
             .id(id)
+            .role(Role::Tab)
+            .aria_label(label.clone())
+            .aria_selected(selected)
             .px_2()
             .py_2()
             .rounded_md()
@@ -184,7 +188,7 @@ impl Tokens {
             .hover(|style| style.bg(rgb(self.surface)).text_color(rgb(self.text)))
             .focus(|style| style.border_color(rgb(self.accent)))
             .on_click(click)
-            .child(label.into())
+            .child(label)
     }
 
     pub fn record_row(

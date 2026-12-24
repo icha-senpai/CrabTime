@@ -167,6 +167,7 @@ impl Shell {
                 options.diagnostics_folder,
                 options.schema_editor,
                 options.popup,
+                options.trace,
                 cx,
             )
         });
@@ -234,6 +235,10 @@ impl Shell {
 
 impl Render for Shell {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(target_arch = "wasm32")]
+        if self.route != Some(Route::Lab) {
+            lab::access::clear();
+        }
         div()
             .relative()
             .size_full()
@@ -421,6 +426,13 @@ impl Render for Journal {
         let route = self
             .route
             .unwrap_or(if admin { Route::Studio } else { Route::Home });
+        if let Some(client) = &self.connection.client
+            && self.connection.live
+            && self.rows.is_some()
+            && !matches!(route, Route::Studio | Route::Lab)
+        {
+            client.read_site();
+        }
         if route != Route::Studio || !admin {
             self.inspection_report = None;
         }

@@ -10,6 +10,7 @@ to publish a module, change the shared Journal or activate a release.
 
 | I want to… | Start here | Scope |
 | --- | --- | --- |
+| Understand the technical claims or reproduce a result | [SpaceTimeDB and GPUI FAQ](faq.md) | Architecture, contention, snapshot costs, browser rendering and open tests |
 | Write, collaborate, preview or publish an article | [Journal and Studio](blog.md) | Draft privacy, editor credentials, conflicts, article publishing and upgrades |
 | Arrange tools, edit a canvas or publish an application | [Workbench guide](workbench-guide.md) | Activity shell, commands, project slots, publication boundaries and phase coverage |
 | Build an app with private records and typed workflows | [Application modules](application-modules.md) | Forms, visual expressions, role checks, schema evolution and rollback |

@@ -11,6 +11,8 @@ use gpui::Entity;
 #[derive(Default)]
 pub(super) struct Runtime {
     pub form: Option<Form>,
+    return_to: Option<FocusHandle>,
+    restore: bool,
     samples: BTreeMap<String, State>,
     name: Option<Entity<Field>>,
     selected: Option<String>,
@@ -120,6 +122,7 @@ impl Workbench {
         {
             if ok {
                 d.runtime.form = None;
+                d.runtime.restore = true;
             } else {
                 form.sending = None;
             }
@@ -127,6 +130,8 @@ impl Workbench {
     }
     pub(in crate::lab) fn clear_private_forms(&mut self) {
         if let Some(d) = &mut self.live {
+            d.runtime.restore |= d.runtime.form.is_some();
+            d.dialog_origin = None;
             d.runtime.form = None;
             d.pending = None;
         }
@@ -1228,21 +1233,20 @@ impl Lab {
                 .iter()
                 .filter(|s| s.layout_revision == lab.revision)
             {
-                if let Ok(state) = State::decode(&snapshot.body) {
-                    panel = panel
-                        .child(kit.heading(format!(
-                            "{} · r{} · {} rows",
-                            snapshot.key,
-                            state.revision,
-                            state.rows.len()
-                        )))
-                        .children(state.trace.iter().rev().map(|t| {
-                            kit.secondary(format!(
-                                "r{} · {} · #{} · branches {:?}",
-                                t.revision, t.flow, t.record, t.branches
-                            ))
-                        }));
-                }
+                let state = &snapshot.state;
+                panel = panel
+                    .child(kit.heading(format!(
+                        "{} · r{} · {} rows",
+                        snapshot.key,
+                        state.revision,
+                        state.rows.len()
+                    )))
+                    .children(state.trace.iter().rev().map(|t| {
+                        kit.secondary(format!(
+                            "r{} · {} · #{} · branches {:?}",
+                            t.revision, t.flow, t.record, t.branches
+                        ))
+                    }));
             }
         }
         panel
@@ -1255,7 +1259,8 @@ impl Lab {
             .chain(rt.form.iter().flat_map(|f| f.inputs.values()))
             .any(|e| e.read(cx).focus.is_focused(w))
     }
-    fn module_state(&self, key: &str) -> Option<State> {
+    fn module_state(&self, key: &str) -> Option<std::borrow::Cow<'_, State>> {
+        use std::borrow::Cow;
         match self.app_surface() {
             Surface::Live(revision) => {
                 let lab = &self.dynamic_lab;
@@ -1266,15 +1271,15 @@ impl Lab {
                     .modules
                     .iter()
                     .find(|r| r.key == key && r.layout_revision == revision)?;
-                State::decode(&snapshot.body).ok()
+                Some(Cow::Borrowed(&snapshot.state))
             }
             _ => Some(
                 self.desk()
                     .runtime
                     .samples
                     .get(key)
-                    .cloned()
-                    .unwrap_or_default(),
+                    .map(Cow::Borrowed)
+                    .unwrap_or_else(|| Cow::Owned(State::default())),
             ),
         }
     }
@@ -1323,10 +1328,28 @@ impl Lab {
             _ => None,
         }
     }
-    pub(super) fn form_action(&mut self, action: FormAction, cx: &mut Context<Self>) {
+    pub(in crate::lab) fn restore_form_focus(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let desk = self.desk_mut();
+        if std::mem::take(&mut desk.runtime.restore) {
+            let target = desk.runtime.return_to.take().or_else(|| desk.focus.clone());
+            if let Some(target) = target {
+                w.focus(&target, cx);
+            }
+        }
+    }
+    pub(super) fn form_action(
+        &mut self,
+        action: FormAction,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let reader = matches!(action, FormAction::Read(..));
         match action {
-            FormAction::Cancel => self.desk_mut().runtime.form = None,
+            FormAction::Cancel => {
+                let rt = &mut self.desk_mut().runtime;
+                rt.form = None;
+                rt.restore = true;
+            }
             FormAction::Flag(k) => {
                 if let Some(field) = self
                     .desk()
@@ -1366,16 +1389,20 @@ impl Lab {
                             if reader {
                                 Field::article(k, &doc, cx)
                             } else {
-                                Field::body(&doc, cx)
+                                Field::body(&doc, cx).labelled(k)
                             }
                         })
                     } else {
-                        cx.new(|cx| Field::input(&text(v), "Enter value", cx))
+                        cx.new(|cx| Field::input(&text(v), "Enter value", cx).labelled(k))
                     };
                     cx.observe(&field, |_, _, cx| cx.notify()).detach();
                     inputs.insert(k.clone(), field);
                 }
-                self.desk_mut().runtime.form = Some(Form {
+                let first = inputs
+                    .iter()
+                    .find(|(k, _)| module.defaults[*k].kind() != Kind::Flag)
+                    .map(|(_, f)| f.read(cx).focus.clone());
+                let form = Form {
                     reader,
                     layout: self.app_surface(),
                     module: key,
@@ -1383,7 +1410,13 @@ impl Lab {
                     revision: state.revision,
                     inputs,
                     sending: None,
-                });
+                };
+                let rt = &mut self.desk_mut().runtime;
+                rt.return_to = w.focused(cx);
+                rt.form = Some(form);
+                if !reader && let Some(first) = first {
+                    w.focus(&first, cx);
+                }
             }
             FormAction::Run(call) => {
                 if let Surface::Live(revision) = self.app_surface() {
@@ -1416,6 +1449,7 @@ impl Lab {
                             let rt = &mut self.desk_mut().runtime;
                             rt.samples.insert(call.module, next);
                             rt.form = None;
+                            rt.restore = true;
                         }
                         Err(reason) => self.desk_mut().note = reason,
                     }
@@ -1435,6 +1469,10 @@ impl Lab {
                 .rounded_md()
                 .child(kit.heading(m.title.clone()));
             let Some(state) = self.module_state(key) else {
+                #[cfg(target_arch = "wasm32")]
+                self.access.status.replace(
+                    "Operator access and an active module subscription are required.".into(),
+                );
                 root = root.child(
                     card.child(kit.secondary(
                         "Operator access and an active module subscription are required.",
@@ -1454,6 +1492,13 @@ impl Lab {
                 );
                 continue;
             };
+            #[cfg(target_arch = "wasm32")]
+            self.access.status.borrow_mut().push_str(&format!(
+                " {}: {} records, revision {}.",
+                m.title,
+                state.rows.len(),
+                state.revision
+            ));
             card = card.child(
                 kit.toolbar()
                     .child(kit.caption(format!(
@@ -1542,6 +1587,15 @@ impl Lab {
                             cx,
                         ));
                     } else {
+                        #[cfg(target_arch = "wasm32")]
+                        if d.pending.is_none() {
+                            let input = field.read(cx);
+                            let focus = input.focus.clone();
+                            self.access
+                                .add(k, Some(input.text()), true, move |_, w, cx| {
+                                    w.focus(&focus, cx)
+                                });
+                        }
                         card = card
                             .child(kit.caption(format!("{k} · {:?}", m.defaults[k].kind())))
                             .child(field.clone());
@@ -1554,7 +1608,7 @@ impl Lab {
                     false,
                     cx,
                 ));
-                if form.revision != state.revision {
+                if !state.unchanged_since(m, form.record, form.revision) {
                     card = card.child(kit.notice(
                         "Records changed. Copy your edits and reopen the current record.",
                         Tone::Warning,
@@ -1618,6 +1672,26 @@ impl Lab {
                                 .iter()
                                 .map(|(k, v)| kit.secondary(format!("{k}: {}", text(v)))),
                         ),
+                );
+            }
+            // A GPUI paint callback, not a browser compositor timestamp.
+            if let Some(trace) = self.trace
+                && let Surface::Live(layout) = self.app_surface()
+                && let Some(index) = self.dynamic_lab.modules.iter().position(|r| r.key == *key)
+            {
+                let revision = state.revision;
+                card = card.relative().child(
+                    gpui::canvas(
+                        |_, _, _| (),
+                        move |bounds, _, window, _| {
+                            let visible = bounds.intersect(&window.content_mask().bounds);
+                            if visible.size.width > px(0.) && visible.size.height > px(0.) {
+                                trace(&format!("module_paint={index}:{layout}:{revision}"));
+                            }
+                        },
+                    )
+                    .absolute()
+                    .inset_0(),
                 );
             }
             root = root.child(card);

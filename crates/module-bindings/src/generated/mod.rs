@@ -52,6 +52,7 @@ pub mod lab_stock_type;
 pub mod module_snapshot_type;
 pub mod module_store_type;
 pub mod my_app_modules_table;
+pub mod my_app_parts_table;
 pub mod my_lab_draft_table;
 pub mod note_type;
 pub mod notes_table;
@@ -117,6 +118,7 @@ pub use lab_stock_type::LabStock;
 pub use module_snapshot_type::ModuleSnapshot;
 pub use module_store_type::ModuleStore;
 pub use my_app_modules_table::*;
+pub use my_app_parts_table::*;
 pub use my_lab_draft_table::*;
 pub use note_type::Note;
 pub use notes_table::*;
@@ -371,6 +373,7 @@ pub struct DbUpdate {
     lab_request: __sdk::TableUpdate<LabRequest>,
     lab_stock: __sdk::TableUpdate<LabStock>,
     my_app_modules: __sdk::TableUpdate<ModuleSnapshot>,
+    my_app_parts: __sdk::TableUpdate<ModuleSnapshot>,
     my_lab_draft: __sdk::TableUpdate<SharedDraftView>,
     notes: __sdk::TableUpdate<Note>,
     published_post: __sdk::TableUpdate<PublishedPost>,
@@ -436,6 +439,9 @@ impl TryFrom<__ws::v2::TransactionUpdate> for DbUpdate {
                 "my_app_modules" => db_update
                     .my_app_modules
                     .append(my_app_modules_table::parse_table_update(table_update)?),
+                "my_app_parts" => db_update
+                    .my_app_parts
+                    .append(my_app_parts_table::parse_table_update(table_update)?),
                 "my_lab_draft" => db_update
                     .my_lab_draft
                     .append(my_lab_draft_table::parse_table_update(table_update)?),
@@ -532,6 +538,8 @@ impl __sdk::DbUpdate for DbUpdate {
         );
         diff.my_app_modules =
             cache.apply_diff_to_table::<ModuleSnapshot>("my_app_modules", &self.my_app_modules);
+        diff.my_app_parts =
+            cache.apply_diff_to_table::<ModuleSnapshot>("my_app_parts", &self.my_app_parts);
         diff.my_lab_draft =
             cache.apply_diff_to_table::<SharedDraftView>("my_lab_draft", &self.my_lab_draft);
 
@@ -594,6 +602,9 @@ impl __sdk::DbUpdate for DbUpdate {
                     .append(__sdk::parse_row_list_as_inserts(table_rows.rows)?),
                 "my_app_modules" => db_update
                     .my_app_modules
+                    .append(__sdk::parse_row_list_as_inserts(table_rows.rows)?),
+                "my_app_parts" => db_update
+                    .my_app_parts
                     .append(__sdk::parse_row_list_as_inserts(table_rows.rows)?),
                 "my_lab_draft" => db_update
                     .my_lab_draft
@@ -671,6 +682,9 @@ impl __sdk::DbUpdate for DbUpdate {
                 "my_app_modules" => db_update
                     .my_app_modules
                     .append(__sdk::parse_row_list_as_deletes(table_rows.rows)?),
+                "my_app_parts" => db_update
+                    .my_app_parts
+                    .append(__sdk::parse_row_list_as_deletes(table_rows.rows)?),
                 "my_lab_draft" => db_update
                     .my_lab_draft
                     .append(__sdk::parse_row_list_as_deletes(table_rows.rows)?),
@@ -713,6 +727,7 @@ pub struct AppliedDiff<'r> {
     lab_request: __sdk::TableAppliedDiff<'r, LabRequest>,
     lab_stock: __sdk::TableAppliedDiff<'r, LabStock>,
     my_app_modules: __sdk::TableAppliedDiff<'r, ModuleSnapshot>,
+    my_app_parts: __sdk::TableAppliedDiff<'r, ModuleSnapshot>,
     my_lab_draft: __sdk::TableAppliedDiff<'r, SharedDraftView>,
     notes: __sdk::TableAppliedDiff<'r, Note>,
     published_post: __sdk::TableAppliedDiff<'r, PublishedPost>,
@@ -797,6 +812,11 @@ impl<'r> __sdk::AppliedDiff<'r> for AppliedDiff<'r> {
         callbacks.invoke_table_row_callbacks::<ModuleSnapshot>(
             "my_app_modules",
             &self.my_app_modules,
+            event,
+        );
+        callbacks.invoke_table_row_callbacks::<ModuleSnapshot>(
+            "my_app_parts",
+            &self.my_app_parts,
             event,
         );
         callbacks.invoke_table_row_callbacks::<SharedDraftView>(
@@ -1552,6 +1572,7 @@ impl __sdk::SpacetimeModule for RemoteModule {
         lab_request_table::register_table(client_cache);
         lab_stock_table::register_table(client_cache);
         my_app_modules_table::register_table(client_cache);
+        my_app_parts_table::register_table(client_cache);
         my_lab_draft_table::register_table(client_cache);
         notes_table::register_table(client_cache);
         published_post_table::register_table(client_cache);
@@ -1574,6 +1595,7 @@ impl __sdk::SpacetimeModule for RemoteModule {
         "lab_request",
         "lab_stock",
         "my_app_modules",
+        "my_app_parts",
         "my_lab_draft",
         "notes",
         "published_post",

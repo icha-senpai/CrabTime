@@ -81,8 +81,10 @@ This is not a self-hosted replacement for the native Workbench.
   Further edits do not replace the team copy. Deleting a row removes both
   copies. The team reader is not a privacy boundary between operators.
 - Only the server selects the published program. A call supplies the layout
-  revision, key, flow name, target ID, expected **module-wide** revision and
-  typed input. Any concurrent write to that module makes the form stale.
+  revision, key, flow name, target ID, expected module revision and typed
+  input. A row-local Update can cross up to 32 intervening transitions if
+  the complete trace proves the target unchanged and there are no parent
+  fields. Create, Delete and Release still require the exact revision.
   Refresh or reopen after reviewing conflicts. There is no automatic retry,
   field merge or offline queue. Access loss clears private forms.
 - Create targets ID zero and allocates a non-reused ID from the next
@@ -97,7 +99,15 @@ This is not a self-hosted replacement for the native Workbench.
   No automatic data copying, renaming or deletion is attempted.
 - Limits: eight modules, 12 fields and 12 flows per module, 256 syntax nodes
   per module, depth 12, 256 records and 256 KiB serialized state per key.
-  A single state snapshot favors small shared tools, not high-volume feeds.
+  The server stores indexed private pieces. Current clients receive record,
+  release, trace and revision changes via `my_app_parts`. Upgrade the server
+  first: older clients can still use `my_app_modules`, but newer clients
+  require the parts view to operate modules.
+  Existing snapshot bodies are converted transactionally when first mounted
+  or on connection to an upgraded server. Detached rows stay private at
+  layout revision zero. **Back up before upgrading**: application layout
+  rollback is supported, but the old server binary cannot read the new
+  partitioned representation. Restore the matching backup for binary downgrade.
   Monitor shows the latest 32 successful transitions with branch choices
   and IDs. Verify reports recent simulated flow coverage, not proof of all paths.
 

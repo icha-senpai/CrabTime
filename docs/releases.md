@@ -38,6 +38,13 @@ under `target/visual-release-*/`. Without `-VisualBaseline`, staging does not
 perform a visual comparison. Ignored integration tests still require their
 own disposable databases.
 
+For a smaller web build, pass `-WasmOpt wasm-opt` (or the executable path)
+to either staging script. This requires Binaryen 131 and Node 24. The
+[optimizer](../scripts/optimize-web.ps1) runs after bindgen, before visual
+checks and packaging. It strips debug names and producer metadata, validates
+the binary and fails staging if the output is not smaller. Omit the switch
+to retain debug names and the original build path. See [measurements](validation.md#gpui-build-and-visual-evidence).
+
 Use PowerShell 7 on Windows, the pinned Rust and `wasm-bindgen` toolchain, and the Windows SDK `makeappx.exe` and `signtool.exe`. Run from the repository root. This stages files under `target/release-channel` without uploading or activating anything on your server:
 
 ```powershell

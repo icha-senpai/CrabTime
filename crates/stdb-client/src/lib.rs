@@ -1,8 +1,8 @@
 mod draft_feed;
 mod lab;
+mod modules;
 
 use crabtime_domain::{COUNTER_ID, note_text};
-pub use crabtime_module_bindings::ModuleSnapshot;
 use crabtime_module_bindings::{
     BlogAccessTableAccess, CounterTableAccess, DbConnection, DraftPatchSupportTableAccess,
     EditorCursorsTableAccess, EditorDraftBlocksTableAccess, EditorDraftHeadersTableAccess,
@@ -21,6 +21,7 @@ pub use lab::{
     SharedDraftView, SharedUpdate, SharedWrite, WorkbenchRows, WorkbenchUpdate,
     collaborator_identity,
 };
+pub use modules::ModuleSnapshot;
 use spacetimedb_sdk::{DbContext, NextReconnect, Table, TableWithPrimaryKey};
 use std::cell::Cell;
 use std::sync::{
@@ -117,14 +118,27 @@ pub struct Client {
     lab: lab::Feed,
     workbench: lab::Feed,
     native: lab::Feed,
-    modules: lab::Feed,
+    modules: modules::Feed,
     shared: lab::Feed,
     prepared_catalog: Cell<bool>,
     rows_ready: Cell<bool>,
+    reading: Cell<bool>,
+    sandbox: Cell<bool>,
+    workspace: Cell<bool>,
 }
 
 impl Client {
     pub async fn connect(token: Option<String>) -> Result<Self, String> {
+        Self::start(token, true).await
+    }
+
+    /// UI clients mount additional projections on first use. Keep subscriptions
+    /// across navigation for detached windows, dirty drafts and SDK replay.
+    pub async fn on_demand(token: Option<String>) -> Result<Self, String> {
+        Self::start(token, false).await
+    }
+
+    async fn start(token: Option<String>, eager: bool) -> Result<Self, String> {
         let (emit, events) = mpsc::channel();
         let dirty = Arc::new(AtomicBool::new(false));
         let cursor_dirty = Arc::new(AtomicBool::new(false));
@@ -134,7 +148,7 @@ impl Client {
         let lab = lab::Feed::default();
         let workbench = lab::Feed::default();
         let native = lab::Feed::default();
-        let modules = lab::Feed::default();
+        let modules = modules::Feed::default();
         let shared = lab::Feed::default();
         let with_editor = token.is_some();
         let bearer = Arc::new(token.clone().map(OnceLock::from).unwrap_or_default());
@@ -261,7 +275,8 @@ impl Client {
 
                     // `on_applied` fires once for the initial snapshot and again after SDK
                     // replay. Neither the initial handshake nor socket reconnection means live.
-                    conn.subscription_builder()
+                    let initial = conn
+                        .subscription_builder()
                         .on_applied({
                             let emit = emit.clone();
                             move |_| {
@@ -272,9 +287,14 @@ impl Client {
                         .on_error(move |_, _| {
                             let _ = emit.send(Event::Offline("Subscription failed".into()));
                         })
+                        .add_query(|q| q.from.blog_access());
+                    if !eager {
+                        initial.subscribe();
+                        return;
+                    }
+                    initial
                         .add_query(|q| q.from.counter())
                         .add_query(|q| q.from.notes())
-                        .add_query(|q| q.from.blog_access())
                         .add_query(|q| q.from.published_post())
                         .subscribe();
                     lab.subscribe(conn);
@@ -361,7 +381,52 @@ impl Client {
             shared,
             prepared_catalog: Cell::new(false),
             rows_ready: Cell::new(false),
+            reading: Cell::new(eager),
+            sandbox: Cell::new(eager),
+            workspace: Cell::new(eager),
         })
+    }
+
+    pub fn read_site(&self) {
+        if self.reading.replace(true) {
+            return;
+        }
+        let dirty = self.dirty.clone();
+        let emit = self.emit.clone();
+        self.conn
+            .subscription_builder()
+            .on_applied(move |_| dirty.store(true, Ordering::Relaxed))
+            .on_error(move |_, _| {
+                let _ = emit.send(Event::Offline("Published articles unavailable".into()));
+            })
+            .add_query(|q| q.from.published_post())
+            .subscribe();
+    }
+    pub fn open_sandbox(&self) {
+        if self.sandbox.replace(true) {
+            return;
+        }
+        let dirty = self.dirty.clone();
+        let emit = self.emit.clone();
+        self.conn
+            .subscription_builder()
+            .on_applied(move |_| dirty.store(true, Ordering::Relaxed))
+            .on_error(move |_, _| {
+                let _ = emit.send(Event::Offline("Sandbox unavailable".into()));
+            })
+            .add_query(|q| q.from.counter())
+            .add_query(|q| q.from.notes())
+            .subscribe();
+    }
+    pub fn open_workspace(&self) {
+        if self.workspace.replace(true) {
+            return;
+        }
+        self.lab.subscribe(&self.conn);
+        self.workbench.subscribe_workbench(&self.conn);
+        self.native.subscribe_native(&self.conn);
+        self.modules.subscribe_modules(&self.conn);
+        self.shared.subscribe_shared(&self.conn);
     }
 
     pub async fn next_update(&self) -> Update {

@@ -641,6 +641,7 @@ pub struct BodySummary {
 
 pub struct Field {
     pub focus: FocusHandle,
+    label: Option<String>,
     palette: Palette,
     body_placeholder: &'static str,
     buffer: Buffer,
@@ -698,6 +699,11 @@ impl Field {
         Self::new(Buffer::default(), Mode::Find, cx)
     }
 
+    pub fn labelled(mut self, label: &str) -> Self {
+        self.label = Some(label.to_owned());
+        self
+    }
+
     pub fn themed(mut self, palette: Palette) -> Self {
         self.palette = palette;
         self
@@ -720,7 +726,8 @@ impl Field {
 
     fn new(buffer: Buffer, mode: Mode, cx: &mut Context<Self>) -> Self {
         Self {
-            focus: cx.focus_handle(),
+            focus: cx.focus_handle().tab_stop(true),
+            label: None,
             palette: Palette::default(),
             body_placeholder: "Start writing your post…",
             buffer,
@@ -2019,8 +2026,28 @@ impl Render for Field {
         } else {
             None
         };
+        let label = self
+            .label
+            .as_deref()
+            .unwrap_or(match self.mode {
+                Mode::Title => "Title",
+                Mode::Body => "Article body",
+                Mode::Article => "Article",
+                Mode::Note => "Note",
+                Mode::Search(hint) => hint,
+                Mode::Find => "Find",
+            })
+            .to_owned();
         div()
+            .id("field-input")
             .track_focus(&self.focus)
+            .role(if editable {
+                gpui::Role::TextInput
+            } else {
+                gpui::Role::Document
+            })
+            .aria_label(label)
+            .when(window.is_a11y_active(), |el| el.aria_value(self.text()))
             .key_context(match self.mode {
                 Mode::Body => "CrabTimeField CrabTimeBody",
                 Mode::Note => "CrabTimeField CrabTimeNote",

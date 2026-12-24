@@ -105,11 +105,11 @@ fn install(
         interface.publication_payload()?;
     }
     crate::native_lab::validate(&interface)?;
-    crate::modules::install(ctx, &interface)?;
+    let next = revision.checked_add(1).ok_or("Revision exhausted")?;
+    crate::modules::install(ctx, &interface, next)?;
     if interface.version == KIT_VERSION {
         crate::workbench::seed(ctx);
     }
-    let next = revision.checked_add(1).ok_or("Revision exhausted")?;
     let snapshot = DynamicLab {
         id: INSTANCE,
         revision: next,

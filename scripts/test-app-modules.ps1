@@ -35,6 +35,7 @@ try {
     $env:CRABTIME_LAB_OPERATOR_TOKEN = $operator.token
     $env:CRABTIME_SPACETIME_URI = $uri
     $tests = @{
+        'crabtime-contention-test' = 'module_contention_and_snapshot_growth'
         'crabtime-modules-test' = 'modules_enforce_visibility_types_concurrency_and_rollback'
         'crabtime-workbench-test' = 'workbench_coordinates_roles_conflicts_and_rollback'
         'crabtime-shared-draft-test' = 'shared_draft_permissions_merge_review_and_publish'
@@ -45,7 +46,7 @@ try {
         & (Join-Path $bin 'spacetimedb-cli.exe') publish $database --server $uri --anonymous --no-config `
             --bin-path target/wasm32-unknown-unknown/release/crabtime_server.wasm --delete-data=never --yes=skip-login
         if ($LASTEXITCODE) { throw "Failed to install $database" }
-        & cargo test --locked --release -p crabtime-stdb-client --test dynamic_lab $tests[$database] -- --ignored --exact
+        & cargo test --locked --release -p crabtime-stdb-client --test dynamic_lab $tests[$database] -- --ignored --exact --nocapture
         if ($LASTEXITCODE) { throw "Failed: $database" }
     }
 } finally {

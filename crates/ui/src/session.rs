@@ -203,6 +203,14 @@ impl Session {
                     journal_update.writes.push(result);
                 }
                 Event::LabWriteFinished { attempt, result } => {
+                    if let Some(trace) = self.trace {
+                        let outcome = match &result {
+                            Ok(_) => "confirmed",
+                            Err(crabtime_stdb_client::LabWriteError::Unconfirmed) => "unknown",
+                            Err(_) => "rejected",
+                        };
+                        trace(&format!("lab_ack={attempt}:{outcome}"));
+                    }
                     let _ = self
                         .lab
                         .update(cx, |lab, cx| lab.workspace_finished(attempt, result, cx));

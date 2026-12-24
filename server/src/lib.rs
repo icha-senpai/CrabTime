@@ -7,6 +7,8 @@ mod lab;
 mod migration_1ed2fdcc0e69ab2e;
 #[cfg(feature = "equipment-migration")]
 mod migration_modules;
+#[cfg(feature = "equipment-migration")]
+mod migration_parts;
 mod modules;
 mod native_lab;
 mod shared_draft;

@@ -2,6 +2,7 @@
 [CmdletBinding()]
 param([string]$Notes = 'Local CrabTime development release.',
       [string]$VisualBaseline,
+      [string]$WasmOpt,
       [string]$Chrome = 'target/tools/chrome-win64/chrome.exe')
 
 $ErrorActionPreference = 'Stop'
@@ -26,7 +27,7 @@ try {
     & (Join-Path $PSScriptRoot 'stage-release.ps1') -Revision $revision -Site $site `
         -CertificateThumbprint $publisher.Thumbprint -NotesFile $notesFile `
         -Database 'crabtime-journal' -JournalEndpoint 'http://127.0.0.1:3100' `
-        -Development -LocalWebRoot -VisualBaseline $VisualBaseline -Chrome $Chrome
+        -Development -LocalWebRoot -VisualBaseline $VisualBaseline -Chrome $Chrome -WasmOpt $WasmOpt
 } finally {
     if (Test-Path -LiteralPath $notesFile) { Remove-Item -LiteralPath $notesFile }
 }

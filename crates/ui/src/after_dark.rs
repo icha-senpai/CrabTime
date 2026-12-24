@@ -47,8 +47,11 @@ pub fn action(
     enabled: bool,
     click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
+    let text = text.into();
     div()
         .id(id)
+        .role(gpui::Role::Button)
+        .aria_label(text.clone())
         .px_3()
         .py_2()
         .rounded_sm()
@@ -71,7 +74,7 @@ pub fn action(
                 .hover(|style| style.bg(rgb(if primary { 0xffa8cb } else { 0x422343 })))
                 .on_click(click)
         })
-        .child(text.into())
+        .child(text)
 }
 
 #[derive(Clone, Copy)]

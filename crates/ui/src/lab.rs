@@ -15,6 +15,8 @@ use gpui::{
 };
 use std::{collections::VecDeque, path::PathBuf};
 
+#[cfg(target_arch = "wasm32")]
+pub(crate) mod access;
 mod appearance;
 pub mod detached;
 pub(crate) mod horizon;
@@ -309,6 +311,9 @@ impl DynamicLab {
 }
 
 pub(super) struct Lab {
+    #[cfg(target_arch = "wasm32")]
+    access: access::Frame,
+    trace: Option<fn(&str)>,
     notes: Entity<TextField>,
     saved_notes: u64,
     command_query: Entity<TextField>,
@@ -328,12 +333,56 @@ impl EventEmitter<Navigate> for Lab {}
 
 impl Render for Lab {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(client) = &self.connection.client
+            && self.connection.live
+        {
+            if self.dynamic_lab.tab == Tab::Original {
+                client.open_sandbox();
+            } else {
+                client.open_workspace();
+            }
+        }
         if !self.verification.is_open() {
             self.begin_inspection();
         }
         if self.in_workbench() {
-            self.render_workbench(window, cx).into_any_element()
+            self.restore_form_focus(window, cx);
+            #[cfg(target_arch = "wasm32")]
+            self.access.status.replace(format!(
+                "{} {}",
+                self.connection.status, self.dynamic_lab.status
+            ));
+            let view = self.render_workbench(window, cx).into_any_element();
+            #[cfg(target_arch = "wasm32")]
+            self.access.finish(window, cx);
+            view
         } else {
+            #[cfg(target_arch = "wasm32")]
+            {
+                self.access.status.replace(self.connection.status.into());
+                for (_, label, tab) in Tab::ALL {
+                    self.access.add(label, None, true, move |lab, _, cx| {
+                        lab.open_lab_tab(tab, cx)
+                    });
+                }
+                if self.dynamic_lab.tab == Tab::Published && !self.verification.is_open() {
+                    self.access.add("Workbench", None, true, |lab, w, cx| {
+                        lab.enter_workbench(w, cx)
+                    });
+                    if self
+                        .dynamic_lab
+                        .displayed
+                        .as_ref()
+                        .is_some_and(|(_, layout)| layout.project.is_some())
+                    {
+                        self.access
+                            .add("Open application", None, true, |lab, w, cx| {
+                                lab.open_live_project(w, cx)
+                            });
+                    }
+                }
+                self.access.finish(window, cx);
+            }
             self.render_lab_shell(window, cx).into_any_element()
         }
     }
@@ -564,6 +613,7 @@ impl Lab {
         diagnostics_folder: Option<PathBuf>,
         schema_editor: Option<fn()>,
         popup: Option<detached::PopupHost>,
+        trace: Option<fn(&str)>,
         cx: &mut Context<Self>,
     ) -> Self {
         let lab_label = cx.new(|cx| TextField::search("Enter a title or label…", cx));
@@ -591,6 +641,9 @@ impl Lab {
         let shared_text = cx.new(|cx| TextField::search("Enter text…", cx));
         cx.observe(&shared_text, |_, _, cx| cx.notify()).detach();
         Self {
+            #[cfg(target_arch = "wasm32")]
+            access: Default::default(),
+            trace,
             notes,
             saved_notes,
             command_query,
@@ -681,6 +734,17 @@ impl Lab {
             self.dynamic_lab.observe_native(native);
         }
         if let Some(rows) = modules {
+            if let Some(trace) = self.trace {
+                trace(&format!("modules={}", rows.len()));
+                for (index, row) in rows.iter().enumerate() {
+                    if row.changed_bytes > 0 {
+                        trace(&format!(
+                            "module_update={index}:{}:{}",
+                            row.layout_revision, row.state.revision
+                        ));
+                    }
+                }
+            }
             if rows.is_empty() {
                 self.dynamic_lab.workbench.clear_private_forms();
             }
@@ -1180,6 +1244,14 @@ impl Lab {
         };
         lab.next_attempt += 1;
         let attempt = lab.next_attempt;
+        if let LabWrite::Workflow(call) = &write
+            && let Some(trace) = self.trace
+        {
+            trace(&format!(
+                "module_dispatch={attempt}:{revision}:{}",
+                call.expected
+            ));
+        }
         let label = match &write {
             LabWrite::Workflow(_) => "run application workflow".into(),
             LabWrite::Publish(_) => "publish layout".into(),

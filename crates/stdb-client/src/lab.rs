@@ -1,5 +1,6 @@
 use super::Event;
 use crabtime_domain::lab::{INSTANCE, shared::Edit};
+use crabtime_module_bindings::run_app_workflow;
 use crabtime_module_bindings::{
     DbConnection, DynamicLab, DynamicLabAccessTableAccess, DynamicLabCounterTableAccess,
     DynamicLabTableAccess, LabIncident, LabIncidentTableAccess, LabOperatorAccessTableAccess,
@@ -13,9 +14,6 @@ pub use crabtime_module_bindings::{LabNativeRecord, LabNativeSource, SharedDraft
 use crabtime_module_bindings::{
     LabNativeRecordsTableAccess, LabNativeSourcesTableAccess, lab_native_recordsQueryTableAccess,
     lab_native_sourcesQueryTableAccess,
-};
-use crabtime_module_bindings::{
-    ModuleSnapshot, MyAppModulesTableAccess, my_app_modulesQueryTableAccess, run_app_workflow,
 };
 use crabtime_module_bindings::{
     MyLabDraftTableAccess, edit_lab_draft, invite_lab_draft, my_lab_draftQueryTableAccess,
@@ -253,31 +251,6 @@ impl Feed {
         let mut records: Vec<_> = conn.db.lab_native_records().iter().collect();
         records.sort_by_key(|row| (row.source, row.id));
         Some(NativeUpdate::Snapshot(NativeRows { sources, records }))
-    }
-
-    pub fn subscribe_modules(&self, conn: &DbConnection) {
-        let changed = self.signal();
-        conn.db.my_app_modules().on_insert(move |_, _| changed());
-        let changed = self.signal();
-        conn.db.my_app_modules().on_delete(move |_, _| changed());
-        let applied = self.clone();
-        let failed = self.clone();
-        conn.subscription_builder()
-            .on_applied(move |_| applied.applied())
-            .on_error(move |_, _| failed.unavailable())
-            .add_query(|q| q.from.my_app_modules())
-            .subscribe();
-    }
-
-    pub fn take_modules(&self, conn: &DbConnection) -> Option<Vec<ModuleSnapshot>> {
-        if !self.dirty.swap(false, Ordering::Relaxed) {
-            return None;
-        }
-        Some(if self.ready.load(Ordering::Relaxed) {
-            conn.db.my_app_modules().iter().collect()
-        } else {
-            vec![]
-        })
     }
 
     pub fn subscribe_shared(&self, conn: &DbConnection) {

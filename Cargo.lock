@@ -1074,10 +1074,13 @@ dependencies = [
  "crabtime-stdb-client",
  "crabtime-studio",
  "gpui",
+ "raw-window-handle",
  "serde",
  "serde_json",
  "unicode-segmentation",
  "uuid",
+ "wasm-bindgen",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1098,6 +1101,7 @@ dependencies = [
  "crabtime-ui",
  "gpui",
  "gpui_platform",
+ "gpui_platform_web",
  "js-sys",
  "wasm-bindgen",
  "wasm-bindgen-futures",

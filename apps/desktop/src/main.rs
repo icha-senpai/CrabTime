@@ -108,7 +108,7 @@ fn main() {
             };
             let authenticating = token.is_some();
             // The native SDK handshake blocks, so start it off the GPUI window thread.
-            let connection = executor.spawn(Client::connect(token)).await;
+            let connection = executor.spawn(Client::on_demand(token)).await;
             #[cfg(windows)]
             diagnostics::record(if connection.is_ok() {
                 diagnostics::Event::JournalConnected

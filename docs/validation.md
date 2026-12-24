@@ -3,6 +3,308 @@
 For the local layout verifier, reusable scenarios and proposed publication
 criteria, see the [verification roadmap](verification.md).
 
+## Community FAQ checks
+
+The [technical FAQ](faq.md) summarizes this run against `eb293af` plus
+the FAQ test changes. Windows x64 MSVC, Rust 1.100.1, SpaceTimeDB 2.19.0,
+GPUI 0.3.0, Node 24.24.0, headless Chromium 159. Tests used disposable
+in-memory loopback servers, not the shared Journal. No client was installed.
+
+```powershell
+cargo fmt --all --check
+cargo test --locked --offline --release --workspace --quiet
+.\scripts\test-app-modules.ps1
+.\scripts\test-native-lab.ps1 -Port 49517
+```
+
+The offline flag assumes a warm Cargo cache. Run the two PowerShell scripts
+sequentially; they build different server features to the same output path.
+The workspace suite passed 123 tests, skipping eight database tests. The scripts
+ran and passed five Lab cases plus the native equipment migration. The browser
+access probe runs the seventh (revoked SDK writer); the hive runs the eighth.
+The migration test first refuses incompatible publication, then
+widens `quantity` with a migration and checks retained values.
+
+### What the contention test measures
+
+[`module_contention_and_snapshot_growth`](../crates/stdb-client/tests/dynamic_lab.rs)
+uses the authored Inventory template, not the built-in incident claim.
+Admin and operator connections submit the same last-unit request at revision
+1 before waiting for either acknowledgement. One succeeds; the other receives
+a stale-revision rejection. A new operator connection checks stock and the
+trace. An old request cannot apply twice. This exercises a common starting
+revision, not simultaneous execution inside the server or a lost response.
+
+At each size the test creates two more SDK connections with the same
+operator identity, drains their initial snapshots, changes one stock field,
+then compares both decoded states and `ModuleSnapshot.changed_bytes`. Names
+contain 64 ASCII `x` characters. The row IDs come from revisions, not row
+counts. The trace grows to 32 entries, so the first two sizes are not a
+constant-overhead comparison. Reproduce by looking for `inventory rows=`
+in the script output.
+
+| Rows | Module revision after issue | Previous replacement body | New changed bodies |
+| ---: | ---: | ---: | ---: |
+| 2 | 4 | 515 | 340 |
+| 32 | 35 | 5,769 | 427 |
+| 128 | 133 | 16,538 | 437 |
+| 256 | 262 | 30,874 | 437 |
+
+At 32 rows a different, untouched record now accepts the prior base once;
+repeating the same request is stale. At 256, another Create
+failed and a fresh observer still saw 256 rows. Separate [domain tests](../crates/domain/src/lab/runtime/templates.rs)
+exercise the byte cap before the row cap, excessive depth and instruction
+count, and arithmetic overflow after an earlier assignment. The failed
+operation leaves the original encoded state, including its trace, unchanged.
+
+These are UTF-8 bytes per observer, not socket measurements. The old column
+counts only the new snapshot, reproduced by re-encoding the resulting state.
+The new one includes **both** deleted and inserted JSON bodies: the changed
+record, revision and transition(s). The test requires under 1 KiB for each
+of these specific edits, not for arbitrary field sizes. The [view](../server/src/modules.rs)
+keeps unchanged rows stable. The [SDK feed](../crates/stdb-client/src/modules.rs)
+processes deletes before inserts within a message, shares untouched modules
+and rebuilds from the SDK cache on replay. Layout publication changes every
+part's layout revision. The private indexed table feeds a filtered query;
+workflow validation still visits the full target module. This is not a
+constant CPU cost guarantee.
+
+### 100-user hive
+
+[Per-user measurements](hive-traffic.csv) · [Workload](../crates/stdb-client/tests/hive/mod.rs) · [Relay](../scripts/probe-workbench.mjs)
+
+One Windows host, two disposable runs, same seeded inventory and generated
+documents. First run: the previous parts feed backed by serialized whole
+modules, eager subscriptions and strict module-wide guards. Second: private
+indexed parts, query-backed delivery, first-use subscriptions and independent
+row guards. The before build was the uncommitted pre-change working tree,
+not `eb293af` or Dev 12. A third run seeded 32 records using that server,
+upgraded in place without deleting data and passed the same workload.
+
+100 distinct identities connect in order for attribution. All stay connected
+for four mixed bursts; writes are enqueued before waiting for replies. A
+separate verifier joins at the end. This is the real Rust SDK and reducers,
+not 100 interactive windows or an internet throughput benchmark. The relay
+counts opaque TCP payload including upgrade and WebSocket framing, excluding
+IP/TCP headers, setup HTTP requests, the verifier and web downloads. No
+identities, credentials or frame bodies are recorded. CSV slots pair roles,
+not identities across runs. Tx/Rx are from the client's point of view.
+
+| 25 users each | Needed by the task | Mean Rx before → after (bytes) | Reduction |
+| --- | --- | ---: | ---: |
+| Studio | Draft headers, watched blocks, peer names/cursors and publication status, not a second copy of every public article | 182,071 → 130,346 | 28.4% |
+| Readers | Published content, not Sandbox events or Lab state | 59,586 → 38,351 | 35.6% |
+| Sandbox | 100 notes and 100 increments, not article bodies | 59,759 → 19,516 | 67.3% |
+| Inventory | Active layout and operator data, not articles or Sandbox events | 125,662 → 68,599 | 45.4% |
+| All 100, total | Same verified final business state | 10,676,960 → 6,420,320 | 39.9% |
+
+Total Tx was 834,514 → 781,691 bytes. Workload wall time including final
+verification but excluding initial connections was 3,439 → 2,828 ms. These
+are observations from single runs, not statistical speedup claims.
+As a control, a repeat using **only the new server** received 10,670,091
+bytes with eager subscriptions versus 6,424,074 on demand. Both had zero
+stale rejections. Most of the receive savings therefore come from changing
+what clients subscribe to, not from the change in retry count.
+
+- Each editor published four 25-paragraph articles. Each reader verified
+  one publication per burst. All editors then opened each of the same five
+  articles, sent presence and patched distinct paragraphs from r1. All 25
+  checked the exact merged body at r26 before republication; every reader
+  verified each republication. This tests 125 disjoint changes, not same-word
+  automatic merging. Publication remains separate from private draft editing.
+- Each operator issued against its own stock row from the shared base.
+  Stale rejections fell from 96 to zero for 100 successful issues. The old
+  run explicitly retried only known stale rejections, never unknown outcomes.
+  Final stock was 995 on each of 25 targets at module r132. The verifier
+  also checked 100 publications, 100 notes and counter 100.
+- This is **not** a mathematically minimal payload. First-use feeds remain
+  mounted for replay and background work. A user who browses every surface
+  can still accumulate all feeds. Authenticated clients still ask for editor
+  projections (permission-filtered); readers still receive all public bodies;
+  the Sandbox receives more than the visible 25 notes. Next compare article
+  metadata plus selected bodies, scoped presence and bounded recent notes.
+  Measure server CPU separately before removing whole-module validation.
+
+From PowerShell 7 with the browser probe prerequisites below (no browser or
+web build needed for `hive`):
+
+```powershell
+cargo build --locked --offline --release -p crabtime-server --target wasm32-unknown-unknown
+$server = 'target/wasm32-unknown-unknown/release/crabtime_server.wasm'
+$out = "target/hive-$([guid]::NewGuid().ToString('N'))"
+node scripts/probe-workbench.mjs - $server $out hive
+```
+
+Use a new output directory for each run. Set `CRABTIME_PROBE_EAGER=1` only
+in a fresh test process to compare eager subscriptions on the current server
+(not the historical concurrency rule). Append a compatible pre-partition
+server WASM path after `hive` to test importing old state before the swarm.
+
+### GPUI build and visual evidence
+
+Both `crabtime-desktop` (`x86_64-pc-windows-msvc`) and `crabtime-web`
+(`wasm32-unknown-unknown`) built with `cargo build --locked --offline --release`
+and the corresponding `-p` and `--target`. The web build targeted
+`crabtime-faq-test` on `http://127.0.0.1:49523`. The [capture runner](../scripts/capture-verification.mjs)
+blocks external connections, so the UI check doesn't need a running database.
+After `wasm-bindgen --target web --no-typescript --out-name crabtime`:
+
+| Asset | Raw bytes | Offline gzip bytes |
+| --- | ---: | ---: |
+| Previous `crabtime_bg.wasm` | 28,114,477 | 8,063,946 |
+| With parts and tracing, before optimization | 28,196,315 | 8,073,290 |
+| Same build, after Binaryen 131 `-Oz` | 19,241,604 | 7,338,189 |
+| With Workbench access, CJK and on-demand feeds, optimized from 28,297,468 | 19,314,466 | 7,361,604 |
+| Current `crabtime.js` | 178,520 | 26,202 |
+
+Gzip used Python `gzip.compress(data, compresslevel=9, mtime=0)` separately
+on each file. This is not a measurement of what the development HTTP server
+delivers. The [seven Horizon captures](../scripts/visual-suite.json) reported
+zero changed pixels above tolerance against the local Dev 12 reference
+(`visual-release-205c51cc42a8435f898783398548fafc/captures`). This is a
+local artifact, not a shipped baseline. Follow the [comparison procedure](verification.md#automated-screenshot-comparisons)
+with a reviewed reference. The optimized binary passed Node validation and
+was used in the browser runs. This did not stage or sign a release.
+
+### Browser probes
+
+Run from the root in a fresh PowerShell 7 process. Use the pinned CLI and
+bindgen, Node 24, Binaryen 131 and the same Chrome for Testing executable as
+the visual suite. Use a new output directory each time. The [runner](../scripts/probe-workbench.mjs)
+owns loopback ports 49523–49524, temporary profiles and a fresh in-memory
+server for each mode. No installer, shared identity or live service is needed.
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+$env:CRABTIME_DATABASE = 'crabtime-faq-test'
+$env:CRABTIME_SPACETIME_URI = 'http://127.0.0.1:49523'
+$run = "target/probe-$([guid]::NewGuid().ToString('N'))"
+$release = 'target/wasm32-unknown-unknown/release'
+cargo build --locked --offline --release -p crabtime-web -p crabtime-server --target wasm32-unknown-unknown
+target/after-dark-tools/bin/wasm-bindgen.exe --target web --no-typescript --out-name crabtime --out-dir "$run/web" "$release/crabtime_web.wasm"
+Copy-Item apps/web/index.html "$run/web"
+.\scripts\optimize-web.ps1 -Web "$run/web"
+foreach ($mode in 'fanout','latency','access','ui') {
+    node scripts/probe-workbench.mjs "$run/web" "$release/crabtime_server.wasm" "$run/$mode" $mode
+    if ($LASTEXITCODE) { throw "$mode failed" }
+}
+```
+
+**Fan-out.** The fan-out and latency tables below record the earlier parts
+feed before first-use subscriptions and storage partitioning; rerunning on
+current builds can change setup costs. Each module has 32 records, 64-byte repeated names, three-digit
+stock, and 32 transitions. Each observer has a different operator identity.
+The relay counts both directions after HTTP upgrade, including WebSocket
+framing and other app subscriptions, excluding web assets, HTTP authentication,
+the separate HTTP writer and TCP/IP overhead. The SDK requested Brotli;
+small frames need not be compressed. No frame contents or headers are saved.
+`results.json` includes each connection's `[sent, received]` bytes. Totals:
+
+| Modules | Peers | Cold Tx / Rx | One issue Tx / Rx | Socket replay Tx / Rx | Server CPU ms |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 1 | 841 / 2,754 | 0 / 645 | 744 / 2,486 | 46.875 |
+| 1 | 4 | 3,364 / 11,121 | 0 / 2,580 | 2,976 / 10,015 | 46.875 |
+| 1 | 12 | 10,092 / 33,481 | 0 / 7,740 | 8,928 / 29,963 | 218.750 |
+| 8 | 1 | 841 / 9,644 | 0 / 645 | 744 / 9,532 | 46.875 |
+| 8 | 4 | 3,364 / 38,613 | 0 / 2,580 | 2,976 / 38,262 | 31.250 |
+| 8 | 12 | 10,092 / 116,018 | 0 / 7,740 | 8,928 / 115,032 | 140.625 |
+
+One run, not a capacity estimate. Peak server working set was 166,862,848
+bytes throughout (process lifetime high-water mark, including startup). CPU
+is process time across all three phases per case, including idle background
+work and quantized by Windows; don't infer scaling from single samples.
+
+Per connection, Tx was 841 / 0 / 744 and update Rx was 645 in every case.
+Cold and replay Rx varied; these are the individual counts in peer order:
+
+| Modules × peers | Cold Rx | Replay Rx |
+| --- | --- | --- |
+| 1 × 1 | 2754 | 2486 |
+| 1 × 4 | 2820, 2767, 2767, 2767 | 2503, 2504, 2504, 2504 |
+| 1 × 12 | 2828, 2839, 2839, 2839, 2767, 2767, 2767, 2767, 2767, 2767, 2767, 2767 | 2506, 2515, 2515, 2515, 2489, 2489, 2489, 2489, 2489, 2489, 2489, 2489 |
+| 8 × 1 | 9644 | 9532 |
+| 8 × 4 | 9658, 9645, 9700, 9610 | 9593, 9565, 9596, 9508 |
+| 8 × 12 | 9660, 9664, 9706, 9647, 9711, 9664, 9648, 9617, 9666, 9710, 9637, 9688 | 9574, 9569, 9606, 9520, 9616, 9605, 9590, 9544, 9526, 9600, 9634, 9648 |
+
+**Latency.** Two browser processes on one machine, 20 sequential Issue
+confirmations per condition. Each caller attempt ID joins dispatch and ack;
+the sole writer's expected revision + 1 joins the peer subscription and
+first visible-card GPUI paint callback. This correlation is specific to the
+single-writer test, not a distributed transaction ID. All intervals start
+at dispatch and use `performance.timeOrigin + performance.now()` in ms.
+They exclude opening the form, user confirmation time and physical display
+scanout. The relay delays each direction, not the HTTP setup.
+
+| Added one-way delay | Ack median / p95 | Peer update median / p95 | Peer paint median / p95 |
+| ---: | ---: | ---: | ---: |
+| 0 ms | 7.0 / 7.3 | 7.2 / 7.5 | 12.8 / 13.0 |
+| 75 ms | 158.2 / 160.4 | 158.3 / 160.6 | 165.5 / 166.0 |
+
+Nearest-rank p95. No rejected timed calls or missing revision paints.
+Peer animation-frame gaps over 33.34 ms: 0/916 and 0/1,153 (max 7.1 and
+7.2 ms). This detects long callback gaps, not hardware dropped frames.
+Two earlier browser launches timed out before connecting. The runner now
+waits for the initial Chrome target and checks probe injection; latency and
+UI reruns completed. Startup failures are not latency samples.
+
+**Lost response.** After 40 confirmed issues, the relay suppressed replies
+to attempt 41. The peer painted r73 before the caller socket was cut. The
+caller reported unknown, reconnected and observed r73. A fresh operator
+observed r73 too. Replaying the original r72 request was stale, and no r74
+appeared during the observation window. Check the current record and Monitor
+before deciding whether to submit a new intent. The revision guard is not a
+durable idempotency key.
+
+**Revocation.** With an unsaved name and Save confirmation visible, a second
+session of the same identity held an actual linked popup. Removing that
+operator with `publish --env-only` cleared both private views, the form and
+confirmation. The popup bridge changed `can_operate` from true to false;
+neither scene contained the synthetic module row. A direct HTTP reducer call
+and [Rust SDK write](../crates/stdb-client/tests/dynamic_lab.rs) were rejected.
+Automatic replay and a new connection returned no parts. A remaining operator
+advanced r32 to r33 without delivering that change to the revoked sessions.
+Unsaved private forms are discarded on loss of access or connection. This
+does not test cross-organization isolation, which does not exist yet.
+
+**Host checks.** Chrome 159 headless on Windows x64, synthetic data, CDP
+input and virtual displays. Screen captures are for human review, not proof
+of assistive technology support.
+
+| Check | Observation |
+| --- | --- |
+| Keyboard | Previously Tab skipped Stock. Now activating Open focuses Name, Tab edits Stock, Shift+Tab returns to Name, Escape from Save confirmation restores the field. Ctrl+K, `settings`, Enter opened preferences. |
+| IME | Previously Japanese characters painted as boxes. With GPUI `EmojiAndCjk` fallback, `日本 中文 한글 café 🦀` rendered and copied exactly after CDP composition. Requires browser fonts; not a hardware IME test. |
+| Accessibility | Previously no AX buttons. Chrome exposed 49 buttons and three textboxes on the fixture including named Name and Stock values. The probe activated Open and Save through the semantic bridge, checked the confirmation live region and verified removal on revocation. These controls delegate to the GPUI editor; they are not a second editable document. This does not cover every Journal control or verify Narrator/NVDA speech. |
+| Scale | Emulated 2× at 1280×820 previously yielded a 1280×820 canvas; now 2560×1640. Resizing to 1× retained navigation. Not physical per-monitor DPI validation. |
+| Popup / display | Blocking `window.open` showed a warning. Retry opened a real popup. Removing the virtual second display now moved it from x=1980 to x=24 rather than stranding it. Browser recovery requires a single remaining display and permission to move a script-opened window. Windows checks completely offscreen detached windows separately; physical hot-unplug was not exercised. |
+| Renderer | With `navigator.gpu` hidden before startup, the active context was WebGL2 and the form, palette and popup scenarios ran. This tests adapter absence, not mid-session GPU loss. |
+
+Windows x64 release check: launched `--reader --session-only` with a temporary
+`LOCALAPPDATA` and used Windows UI Automation's Invoke pattern on Lab →
+Workbench → Inventory → Confirm → Run application → New record. The Name
+and Stock edit controls exposed Value patterns, Name held focus and Stock
+reported `0`. In a separate run, Open window created a native layout detail;
+moving that process's detail window to (20000, 20000) caused recovery to
+(32, 32) within 1.8 s without resizing. This simulates an orphaned window,
+not unplugging a real monitor. No global display configuration was changed.
+
+The optimized follow-up web build also passed all six fan-out cases
+(645 bytes per observer per issue), access revocation, lost response and
+the two latency conditions. Median / p95 dispatch-to-peer-paint was
+12.7 / 13.1 ms locally and 165.3 / 165.6 ms with 75 ms added each way.
+
+## Next community tests
+
+These are **open scenarios**, not results. Use synthetic content and fresh
+identities. Record the commit, endpoint type, client versions, workload,
+sample count and missing observations alongside each result.
+
+| Question | Experiment | Evidence required before making the claim |
+| --- | --- | --- |
+| Is the demo reproducible across hosts? | Build `Spend` from a blank project on Windows, publish to an open browser, reject an overdraw, update and roll back while a separate Studio draft is dirty. | Capture both clients, server state and the draft before/after. A simulation or two SDK clients alone do not pass this test. |
+| Does the UI work with assistive technology and physical displays? | Repeat the host checks on Windows with Narrator/NVDA, a real IME and removable mixed-DPI displays. | Record actual announcements, focus order, glyph fidelity and window recovery. |
+
 ## Extended verifier and publication gates
 
 Windows MSVC working tree based on `95bb062`, Chrome 159, Node 24.24.0 and

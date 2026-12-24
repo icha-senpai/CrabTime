@@ -15,6 +15,7 @@ param(
     [string]$VisualBaseline,
     [string]$Chrome = 'target/tools/chrome-win64/chrome.exe',
     [string]$WasmBindgen,
+    [string]$WasmOpt,
     [string]$SdkBin
 )
 
@@ -144,6 +145,9 @@ try {
     Invoke-BuildTool $cargo @('build', '--locked', '-p', 'crabtime-web', '--release', '--target', 'wasm32-unknown-unknown')
     Invoke-BuildTool $WasmBindgen @('--target', 'web', '--no-typescript', '--out-dir', $web, '--out-name', 'crabtime',
         (Join-Path $env:CARGO_TARGET_DIR 'wasm32-unknown-unknown/release/crabtime_web.wasm'))
+    if ($WasmOpt) {
+        & (Join-Path $PSScriptRoot 'optimize-web.ps1') -Web $web -WasmOpt $WasmOpt
+    }
     Copy-Item -LiteralPath 'assets/fonts/license.txt' -Destination $web
 
     $windows = $null

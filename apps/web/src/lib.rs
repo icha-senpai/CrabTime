@@ -138,7 +138,7 @@ pub fn start() {
     if popups::is_popup() {
         // Never restore credentials or start a transport inside a popup.
         if let Some((source, launch)) = popups::connect() {
-            gpui_platform::single_threaded_web().run(move |cx| {
+            application().run(move |cx| {
                 load_fonts(cx);
                 crabtime_ui::open_popup_view(cx, source, launch, popups::open);
             });
@@ -165,11 +165,11 @@ pub fn start() {
                 .flatten()
                 .is_some()
         });
-    gpui_platform::single_threaded_web().run(move |cx| {
+    application().run(move |cx| {
         load_fonts(cx);
         crabtime_ui::open(
             cx,
-            Client::connect(token),
+            Client::on_demand(token),
             crabtime_ui::Options {
                 preferences: crabtime_ui::PreferenceStore {
                     read: |key| {
@@ -213,6 +213,17 @@ pub fn start() {
             },
         );
     });
+}
+
+fn application() -> gpui::Application {
+    use gpui_platform_web::{CanvasFontFallback, WebBackendPreference, WebPlatform};
+    gpui::Application::with_platform(std::rc::Rc::new(
+        WebPlatform::new_with_backend_and_font_fallback(
+            false,
+            WebBackendPreference::Auto,
+            CanvasFontFallback::EmojiAndCjk,
+        ),
+    ))
 }
 
 fn load_fonts(cx: &mut gpui::App) {

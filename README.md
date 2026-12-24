@@ -10,6 +10,10 @@ The journal is the working reference app. Write in the same private draft with o
 
 The [long-term goal](docs/project-vision.md) is to reuse both individual components and whole features. A Horizon card should fit another workflow, and the same Studio should eventually power an organization-private Horizon 2 Databank. Neither is an installable Builder package today. [CrabStack](https://github.com/icha-senpai/CrabStack) is the intended home for the parts that prove reusable.
 
+**Coming from SpaceTimeDB or Zed?** The [technical FAQ](docs/faq.md) covers
+what runs where, the last-item race, subscription sizes, GPUI on the web
+and what we haven't proved yet.
+
 For the project's evolution and comparisons with earlier authoring tools, see
 [Platform history](docs/platform-history.md). For outstanding work, code
 locations and acceptance checks, see the [Platform TODO](docs/platform-todo.md).

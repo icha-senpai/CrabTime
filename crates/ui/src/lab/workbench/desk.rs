@@ -156,6 +156,8 @@ pub(super) struct Desk {
     undo: Vec<Draft>,
     redo: Vec<Draft>,
     pending: Option<Command>,
+    dialog: Option<[FocusHandle; 2]>,
+    dialog_origin: Option<FocusHandle>,
     note: String,
     filter: usize,
     result: usize,
@@ -691,6 +693,11 @@ impl Lab {
         if !confirmed && self.desk().pending.is_some() && !matches!(cmd, Cancel) {
             return;
         }
+        if (confirmed || matches!(cmd, Cancel))
+            && let Some(focus) = self.desk_mut().dialog_origin.take()
+        {
+            window.focus(&focus, cx);
+        }
         if self.desk().project_mode && !self.project_allowed(&cmd) {
             return;
         }
@@ -742,7 +749,16 @@ impl Lab {
                 )
                 || matches!(cmd, Start(_)) && self.dynamic_lab.workbench.draft.is_some())
         {
-            self.desk_mut().pending = Some(cmd);
+            let d = self.desk_mut();
+            d.pending = Some(cmd);
+            d.dialog_origin = window.focused(cx);
+            let handles = d.dialog.get_or_insert_with(|| {
+                [
+                    cx.focus_handle().tab_stop(true),
+                    cx.focus_handle().tab_stop(true),
+                ]
+            });
+            window.focus(&handles[1], cx);
             return;
         }
         match cmd {
@@ -789,7 +805,7 @@ impl Lab {
             }
             Project(op) => self.project_action(op, window, cx),
             Module(op) => self.edit_module(op, window, cx),
-            Form(op) => self.form_action(op, cx),
+            Form(op) => self.form_action(op, window, cx),
             Condition(id, rule) => {
                 let d = self.desk_mut();
                 d.project_dirty = true;
