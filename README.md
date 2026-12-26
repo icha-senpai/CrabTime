@@ -1,48 +1,123 @@
 # 🦀 CrabTime
 
-CrabTime is both a **collaborative writing studio and publishing journal** you can use today and an **experimental Lab** for building apps that can change while people are using them.
+**Write together in Studio. Build collaborative applications in Workbench.**
 
-**The vision: build and customize CrabTime from inside CrabTime.** You and invited agents should be able to create lasting features in the app you use every day—from screens, navigation, and appearance to native SpaceTimeDB tables and workflows. Eventually, you should be able to customize the Builder itself, with a recovery path that stays available if an edit breaks it.
+CrabTime is a Rust application for **Windows and the browser**. Its Journal
+lets a team edit private drafts and publish articles. Its experimental
+Workbench lets you design screens, define records and test business rules,
+then publish a new application definition to already-open clients.
 
-The journal is the working reference app. Write in the same private draft with other editors, preview it as a reader will see it, and publish when it’s ready. The Windows and WebAssembly clients share the **same Rust editor, GPUI interface, and SpaceTimeDB client**; the browser shell isn’t a separate editor.
+Both clients use the **same GPUI interface, rich-text editor and SpaceTimeDB
+client**. The browser runs WebAssembly, not a separate JavaScript rewrite.
 
-**Today, self-editing is experimental.** You can publish a layout into an open client or [create a real SpaceTimeDB table from the browser](#try-native-schema-in-the-browser), but the schema demo runs on a disposable database and doesn’t change your journal.
+[Run locally](#run-on-windows) · [Try Workbench](#try-workbench) · [Test results](#what-we-tested) · [Technical FAQ](docs/faq.md) · [Documentation](docs/README.md)
 
-The [long-term goal](docs/project-vision.md) is to reuse both individual components and whole features. A Horizon card should fit another workflow, and the same Studio should eventually power an organization-private Horizon 2 Databank. Neither is an installable Builder package today. [CrabStack](https://github.com/icha-senpai/CrabStack) is the intended home for the parts that prove reusable.
+![CrabTime Workbench showing the Inventory starter, its layers, form fields and property inspector](docs/crabtime-workbench.png)
 
-**Coming from SpaceTimeDB or Zed?** The [technical FAQ](docs/faq.md) covers
-what runs where, the last-item race, subscription sizes, GPUI on the web
-and what we haven't proved yet.
+## Try Workbench
 
-For the project's evolution and comparisons with earlier authoring tools, see
-[Platform history](docs/platform-history.md). For outstanding work, code
-locations and acceptance checks, see the [Platform TODO](docs/platform-todo.md).
+Open **Lab → Workspace → Workbench**. Choose **Guided** for contextual
+instructions, or start with a blank layout or one of [six application
+starters](docs/application-modules.md#reference-configurations): Task manager,
+Inventory, Knowledge base, Project board, Horizon 2 · Operations and
+Workbench · Design review.
+
+**Try the last-item rule without writing to a live database:**
+
+1. Choose **Inventory**. Save any existing draft before replacing it.
+2. Open **Logic → Issue unit → Branch graph**. Follow the two paths:
+   subtract one if stock is positive, otherwise refuse the operation.
+3. Choose **Run application → New record**. Give the item a name, set
+   **Stock** to `1` and create it. Open it and issue one unit.
+4. Reopen the item. **Issue unit** is now unavailable with an out-of-stock
+   explanation. Exit the simulation and inspect the transitions in **Monitor**.
+
+![Inventory workflow showing the stock condition, assignment, rejection and sample trace](docs/crabtime-workflow.png)
+
+| In Workbench | What you can do |
+| --- | --- |
+| **Design** | Drag components onto the canvas, rename with `F2`, group selections, switch screens and resize a phone or desktop preview. Dock, float or detach tools. |
+| **Data & Logic** | Add typed fields and parent links, follow references, rename fields across workflows, build conditional actions and step through a sample trace. |
+| **Style & Settings** | Give the application a skin independently of your Graphite, Paper or Contrast workspace. Save panel arrangements and customize shortcuts. |
+| **Verify & Monitor** | Locate broken dependencies, inspect rendered controls, check labels and wrapping risks, and review workflow transitions and write outcomes. |
+| **Publish** | Review definition and schema changes, then publish as a Lab admin. Compatible clients receive the new revision without rebuilding. Rolling back a definition does **not** roll back records. |
+
+**Preview** checks layout and navigation. **Run application** uses
+in-memory module records with simulated administrator access. **Open
+application** in the published workspace uses real subscriptions and
+server-enforced permissions. [Workbench guide](docs/workbench-guide.md) ·
+[Modules and workflows](docs/application-modules.md) · [UX walkthrough](docs/ux-initiative.md#using-the-candidate)
 
 ## What you can do in the journal
+
+![CrabTime Journal home with a published article from the disposable test database](docs/crabtime-journal.png)
 
 - **Write and lay out full articles.** Use headings, lists, quotes, code blocks, links, custom text and highlight colors, an outline, and find and replace. Drag and resize embedded images and let text wrap around them.
 - **Edit together without taking turns.** Click **New post** to open the editor and create a shared private draft. Other editors can open it from Library as soon as it’s created. See who’s there and where they’re typing. Studio autosaves and syncs changed blocks without resending unchanged images. Review overlaps in the same draft, and reconnect without blindly retrying an unconfirmed save.
 - **Keep drafts separate from publication.** Library distinguishes private drafts, published posts, and unpublished revisions. Only **Publish now** changes what readers see; saving a revision leaves the live article in place.
 - **Run and update it like an installed app.** CrabTime Dev pairs a signed Windows MSIX with versioned web builds on the same update feed. Windows asks before installing an update. Local crash diagnostics help explain what went wrong without uploading drafts or logs.
 
-## Tested with 12 collaborators
+## What we tested
+
+These are recorded **local experiments**, not production capacity claims.
+The 100-user tests use independent Rust SDK sessions, not 100 rendered
+desktops. The browser editing trials below measure a different workload.
+
+| Experiment | Observed result |
+| --- | --- |
+| [100 concurrent users](docs/validation.md#100-user-hive) | 25 editors published 100 articles, then made 125 paragraph edits across five shared drafts. Every editor verified each merged document before republication. Another 75 clients read articles, used Sandbox or issued inventory. |
+| [100 simultaneous disconnects](docs/operational-readiness.md#concurrent-outage-results) | All 100 sessions recovered their original identity and checked their subscribed state in each of three trials. The last client was ready in **1.466–1.502 seconds**. The database stayed running. |
+| [Competing inventory writes](docs/validation.md#what-the-contention-test-measures) | Two clients tried to take the last item. One succeeded, one was rejected, and a fresh connection saw zero stock. Independent updates can proceed when recent history proves the target unchanged. |
+| [Subscription traffic](docs/validation.md#browser-probes) | In a 32-record fixture, one stock change delivered **645 WebSocket bytes per observer** with either one or eight modules mounted. Opening and reconnecting still transfer the subscribed state. |
+| [Faults and permissions](docs/operational-readiness.md#workload-and-failure-rules) | Overlapping patches failed atomically. Revoked editors lost access while other editors continued saving. A separate [lost-reply test](docs/validation.md#browser-probes) observed a committed write without an automatic duplicate. |
+
+### Tested with 12 collaborators
 
 On an isolated 48-block draft with two embedded images, 12 browser editors saved all **504 tagged inputs in order**, with no rejected saves in the trials. At **150 ms of simulated round-trip latency** and **10 Mbps downstream per session**, one burst from each of 12 editors took a median of **0.84 s** for everyone to report the final revision. That’s a local benchmark, not a capacity limit or a guarantee for live networks.
 
 In a separate six-browser test on a draft of the same size, switching from full-draft updates to changed blocks cut the traffic for a one-block text edit from **2.56 MB to about 11 KB total**. The first open still loads the complete draft, and reconnecting restores the current revision.
 
-## Lab roadmap
+## How it works
 
-**Working today:**
+The same typed Rust interpreter runs a workflow in simulation and inside
+the SpaceTimeDB module. For a live write, the client sends the workflow
+name, target, revisions and inputs. The server looks up the published
+definition, checks permissions and conflicts, and commits the changes.
+Subscriptions deliver changed records, releases, transitions and revision
+metadata. Module definitions cannot execute arbitrary Rust, SQL or host commands.
 
-- **CrabTime Workbench.** Open **Lab → Workspace → Workbench** to design with docked tools, inspect bindings, verify a draft or publish an application with its own panels, conditions and skin. [Walkthrough and implementation status](docs/workbench-guide.md).
-- **Live layouts.** Compose multiple screens, try navigation and real popups or windows without committing preview writes, then publish to open clients. Restoring an earlier layout doesn’t roll back business records. Start with the [V2 workbench](docs/ui-workbench.md) or the [V1 counter example](docs/dynamic-lab.md).
+```mermaid
+flowchart TD
+    W["Windows · GPUI"] --> C["Shared Rust UI and SDK"]
+    B["Browser · GPUI + WebAssembly"] --> C
+    C -->|"Publish a definition or request a write"| S["SpaceTimeDB reducers"]
+    S --> D["Layouts, records, drafts and published articles"]
+    D -->|"Permission-filtered views and public subscriptions"| C
+```
+
+**Local development only.** Published articles and Lab definitions are public
+to anyone who can reach the database. Journal drafts are shared among configured
+editors. Lab operators share mounted module records, and reusing a module key
+in the same database reconnects its retained data. There is no tenant
+isolation. Keep secrets out of definitions and don't expose this setup to
+untrusted traffic. [Access and storage boundaries](docs/application-modules.md#runtime-and-lifecycle-boundaries)
+
+## More in the Lab
+
+- **Live layouts.** Try [multi-screen navigation and popups](docs/ui-workbench.md) or start with the [server-driven counter](docs/dynamic-lab.md).
 - **Horizon OS.** Explore two [Penpot-derived GPUI pages](docs/horizon-os.md) with shared navigation and responsive layouts. Home signup is local; Operations business controls are visual examples.
 - **Native schema in the browser.** Define a SpaceTimeDB table, review the generated Rust, and apply the module update without leaving the browser. The open Builder discovers the new data source and its **Use one unit** action. We verified that widening a field from `u32` to `u64` preserved the existing row and published layout, and that the same browser session could use a quantity above `u32::MAX` afterward.
 - **Shared human–agent drafts.** A person and a coding agent can edit the same private draft through SpaceTimeDB. CrabTime attributes changes, rejects conflicting edits to the same field, and reserves publication for the Lab admin. See the [shared-draft demo](docs/agent-workbench.md).
 - **Bring Your Own UI.** Two clients can use different local skins on the same workflow without changing what its controls do or what either client can access. See the [Horizon skin demo](docs/byoui-lab.md).
 
-**Still on the roadmap:** a collaborative canvas, local prediction for eligible actions, and systematic failure testing. See the [Lab roadmap](docs/CrabTime_Experimental_Lab_Roadmap_v0.1.md) and [BYOUI design spec](docs/CrabStack_BYOUI_Design_Specification_v0.1.md) for the broader plans.
+**Where this is heading:** [build and customize CrabTime from inside
+CrabTime](docs/project-vision.md). An authored application can already
+send its panel arrangement back to Design with confirmation and a recovery
+checkpoint. Workbench itself is still native Rust code. A shared visual
+canvas, independently isolated app installations and packaging all of
+Studio for reuse in [CrabStack](https://github.com/icha-senpai/CrabStack)
+remain future work. [Platform history](docs/platform-history.md) ·
+[Engineering backlog](docs/platform-todo.md)
 
 ### Try native schema in the browser
 
@@ -56,33 +131,12 @@ Open the printed URL, go to **Lab → Builder → Native schema**, and unlock th
 
 The publisher starts its own **disposable, loopback-only** database and never touches your journal. It supports structured table creation and `u32` → `u64` widening, not arbitrary Rust, destructive schema edits, or production deployment. See the [browser schema walkthrough](docs/browser-schema.md) for the full demo.
 
-## Guides
-
-**[Documentation index](docs/README.md)** · [Development principles](docs/development-principles.md) · [Interaction model](docs/interaction-model.md) · [Penpot import](docs/penpot-to-gpui.md) · [Data modeling](docs/data-modeling.md)
-
-- [Build targets and feature implementation](docs/build-and-extend.md)
-- [App ownership and interactive layout presentations](docs/app-architecture.md)
-- [CrabTime Workbench design](docs/workbench-design.md) · [Ten-phase implementation roadmap](docs/workbench-roadmap.md) · [Current Lab guide](docs/ui-workbench.md)
-- [Portable modules roadmap: Studio to Horizon 2 Databank](docs/portable-modules.md)
-- [Component library and themes roadmap: Horizon OS](docs/component-library.md)
-- [Inspect layouts, Studio and Horizon](docs/verification.md#verify-a-layout) · [Source analysis](docs/verification.md#source-dependency-analysis) · [Screenshot comparisons](docs/verification.md#automated-screenshot-comparisons) · [Publication gates](docs/verification.md#enforced-publication-gates)
-- [Lab implementation map and remaining roadmap](docs/lab-implementation.md)
-- [Studio, publishing, and editor permissions](docs/blog.md)
-- [Signed Dev releases, CrabTime Setup, and updates](docs/releases.md)
-- [Local Windows crash diagnostics](docs/diagnostics.md)
-- [Compatibility and upstream changes](docs/compatibility.md)
-- [Validation and measurements](docs/validation.md), including the original counter and notes demo under **Lab → Sandbox**
-- [Horizon OS](docs/horizon-os.md), a native recreation of the portal dashboard under **Lab → Horizon OS**
-
-## License and contributing
-
-CrabTime is open source under the [MIT License](LICENSE.md). Individuals and companies are welcome to use, modify, and redistribute it, including commercially, under the license terms. Third-party materials keep their own licenses, including the bundled [IBM Plex Sans fonts](assets/fonts/license.txt).
-
-If CrabTime helps you and you make an improvement others could use, please consider [opening a pull request upstream](https://github.com/icha-senpai/CrabTime/pulls) so we can review it for inclusion. A short note on what you changed, why, and how you tested it helps. **Contributing back is welcome, not required.**
-
 ## Run on Windows
 
-Use PowerShell at the repository root. Install [Rust via rustup](https://rustup.rs/), the [MSVC Desktop development with C++ workload and Windows SDK](https://gpui.rs/docs/platforms/windows/), and [SpaceTimeDB](https://spacetimedb.com/install). The repository selects Rust **1.100.1** and `wasm32-unknown-unknown`. The release pins are **GPUI 0.3.0**, **SpaceTimeDB 2.19.0** (module, SDK, CLI and standalone server) and **wasm-bindgen 0.2.130** (crate and CLI). `Cargo.lock` pins the transitive dependencies.
+Use **PowerShell 7** at the repository root. Install [Rust via rustup](https://rustup.rs/), the [MSVC Desktop development with C++ workload and Windows SDK](https://gpui.rs/docs/platforms/windows/), and [SpaceTimeDB](https://spacetimedb.com/install). The repository selects Rust **1.100.1** and `wasm32-unknown-unknown`. The release pins are **GPUI 0.3.0**, **SpaceTimeDB 2.19.0** (module, SDK, CLI and standalone server) and **wasm-bindgen 0.2.130** (crate and CLI). `Cargo.lock` pins the transitive dependencies.
+
+**First visit?** [Start an isolated journal](#start-an-isolated-journal).
+Already have data? Follow the resume instructions instead.
 
 ### Resume an existing journal
 
@@ -157,6 +211,15 @@ python -m http.server 8081 --bind 127.0.0.1 --directory target/crabtime-test-web
 
 Open [http://127.0.0.1:8081/?trace=1](http://127.0.0.1:8081/?trace=1) in a browser with WebGPU or WebGL2 and wait for **Live**. To smoke-test publishing, click **New post** in Windows Studio and write an article. Verify that the shared draft appears in **Library** but not the browser reader’s **Archive**. Then choose **Preview → Publish now** and confirm it appears without a reload. Browser Studio is available to configured editor identities; there is no browser admin login screen. Trace mode reports connection state, identity, and counts, not credentials or content.
 
+## Guides
+
+- **Use CrabTime:** [Studio and editor permissions](docs/blog.md) · [Workbench](docs/workbench-guide.md) · [Application modules](docs/application-modules.md)
+- **Extend it:** [Architecture](docs/app-architecture.md) · [Build targets](docs/build-and-extend.md) · [Lab implementation map](docs/lab-implementation.md)
+- **Check a change:** [Verification tools](docs/verification.md) · [Validation results](docs/validation.md) · [Run the 100-client tests](docs/operational-readiness.md#reproduce)
+- **Maintain a local install:** [Signed releases and Setup](docs/releases.md) · [Diagnostics](docs/diagnostics.md) · [Compatibility](docs/compatibility.md)
+
+The [documentation index](docs/README.md) lists all guides, design decisions and roadmaps.
+
 ## Code layout
 
 | Path | Responsibility |
@@ -173,4 +236,8 @@ Open [http://127.0.0.1:8081/?trace=1](http://127.0.0.1:8081/?trace=1) in a brows
 | [`scripts`](scripts), [`packaging/windows`](packaging/windows) | Penpot extraction, disposable schema publisher, Dev signing, MSIX packaging, release staging and diagnostics |
 | [`assets`](assets) | Crab mark, IBM Plex Sans, Horizon skin, imported layers, artwork, fonts and license notices |
 
-**Deployment scope:** The documented setup is for local development. Drafts are restricted to configured editors on the server, but published posts and Lab activity are public to anyone who can reach the journal. Don’t expose the local setup as-is; configure production authentication and hosting first.
+## License and contributing
+
+CrabTime is open source under the [MIT License](LICENSE.md). Individuals and companies are welcome to use, modify, and redistribute it, including commercially, under the license terms. Third-party materials keep their own licenses, including the bundled [IBM Plex Sans fonts](assets/fonts/license.txt).
+
+If CrabTime helps you and you make an improvement others could use, please consider [opening a pull request upstream](https://github.com/icha-senpai/CrabTime/pulls) so we can review it for inclusion. A short note on what you changed, why, and how you tested it helps. **Contributing back is welcome, not required.**
